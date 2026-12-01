@@ -21,7 +21,6 @@ use super::spectogram::Spectrogram;
 use super::status_bar::StatusBar;
 use super::text_processor::TextProcessor;
 use super::text_window::TextWindow;
-use super::timer_badge::TimerBadge;
 use super::tooltip::Tooltip;
 use crate::config::{DisplayConfig, UiConfig};
 use parking_lot::RwLock;
@@ -113,7 +112,7 @@ pub struct WindowState {
     pub scroll_state: ScrollState,
     pub event_handler: EventHandler,
     pub loading_animation: LoadingAnimation,
-    pub timer_badge: TimerBadge,
+    recording_timer_active: bool,
     pub backend_command_tx: Option<tokio::sync::mpsc::UnboundedSender<speechcore::BackendCommand>>,
     pub running: Option<Arc<AtomicBool>>,
     pub recording: Option<Arc<AtomicBool>>,
@@ -377,14 +376,6 @@ impl WindowState {
         // Create loading animation
         let loading_animation = LoadingAnimation::new(&Arc::new(device.clone()), config.format);
 
-        // Create timer badge
-        let timer_badge = TimerBadge::new(
-            &Arc::new(device.clone()),
-            &Arc::new(queue.clone()),
-            config.format,
-            ui_config,
-        );
-
         // Calculate target frame duration from display config
         let target_frame_duration = target_frame_duration(display_config.target_fps);
         let typewriter_enabled = ui_config.effective_typewriter_enabled();
@@ -419,9 +410,7 @@ impl WindowState {
 
             // Loading animation
             loading_animation,
-
-            // Timer badge
-            timer_badge,
+            recording_timer_active: false,
 
             backend_command_tx,
 
@@ -576,7 +565,6 @@ impl WindowState {
         self.target_frame_duration = target_frame_duration(display_config.target_fps);
         self.typewriter_enabled = ui_config.effective_typewriter_enabled();
         self.status_bar.apply_ui_config(ui_config);
-        self.timer_badge.apply_ui_config(ui_config);
         if let Some(spectrogram) = &mut self.spectrogram {
             spectrogram.apply_ui_config(ui_config);
         }
@@ -730,14 +718,14 @@ impl WindowState {
             .map(|rec| rec.load(Ordering::Relaxed))
             .unwrap_or(false);
 
-        // Update timer badge based on recording state
-        if is_recording && !self.timer_badge.is_recording() {
-            self.timer_badge.start_recording();
+        // Sync recording state and start timestamp to the status bar
+        if is_recording && !self.recording_timer_active {
+            self.recording_timer_active = true;
             let mut status = self.backend_status.write();
             status.is_recording = true;
             status.recording_start = Some(std::time::Instant::now());
-        } else if !is_recording && self.timer_badge.is_recording() {
-            self.timer_badge.stop_recording();
+        } else if !is_recording && self.recording_timer_active {
+            self.recording_timer_active = false;
             let mut status = self.backend_status.write();
             status.is_recording = false;
             status.recording_start = None;

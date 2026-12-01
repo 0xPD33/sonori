@@ -1,4 +1,3 @@
-use rustfft::{num_complex::Complex, FftPlanner};
 use std::sync::Arc;
 use std::time::Instant;
 use wgpu::{util::DeviceExt, Buffer, Device, Queue, RenderPipeline, TextureView};
@@ -52,8 +51,6 @@ impl Default for SpectrogramConfig {
     }
 }
 
-// Legacy constants for backward compatibility (will be removed in future)
-const FFT_SIZE: usize = 512;
 const METER_BOTTOM_PADDING_PX: f32 = 3.0;
 
 pub struct Spectrogram {
@@ -75,12 +72,6 @@ pub struct Spectrogram {
     // Animation state
     last_update: Instant,
     is_speaking: bool,
-
-    // FFT resources
-    _fft: Arc<dyn rustfft::Fft<f32>>,
-    _fft_input: Vec<Complex<f32>>,
-    _fft_output: Vec<Complex<f32>>,
-    _window: Vec<f32>, // Hann window for better frequency resolution
 
     // Performance optimization: cached values
     bar_instance_template: Vec<BarInstanceTemplate>,
@@ -261,21 +252,6 @@ impl Spectrogram {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
         });
 
-        // Setup FFT processing
-        let mut planner = FftPlanner::new();
-        let fft = planner.plan_fft_forward(FFT_SIZE);
-        let fft_input = vec![Complex { re: 0.0, im: 0.0 }; FFT_SIZE];
-        let fft_output = vec![Complex { re: 0.0, im: 0.0 }; FFT_SIZE];
-
-        // Pre-compute Hann window coefficients
-        // The Hann window function is applied to audio samples to reduce spectral leakage
-        // in the frequency domain. The formula is 0.5 * (1 - cos(2π * i / (N-1)))
-        let window = (0..FFT_SIZE)
-            .map(|i| {
-                0.5 * (1.0 - (2.0 * std::f32::consts::PI * i as f32 / (FFT_SIZE - 1) as f32).cos())
-            })
-            .collect();
-
         Self {
             config: SpectrogramConfig::default(),
             _device: device,
@@ -288,10 +264,6 @@ impl Spectrogram {
             size,
             last_update: Instant::now(),
             is_speaking: false,
-            _fft: fft,
-            _fft_input: fft_input,
-            _fft_output: fft_output,
-            _window: window,
             bar_instance_template,
             cached_instances,
         }

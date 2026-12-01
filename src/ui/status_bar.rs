@@ -4,7 +4,7 @@ use parking_lot::RwLock;
 use wgpu::{self, util::DeviceExt};
 use winit::dpi::PhysicalSize;
 
-use super::text_renderer::TextRenderer;
+use super::text_renderer::{TextBatchItem, TextRenderer};
 use crate::config::UiConfig;
 use speechcore::{BackendStatus, BackendStatusState};
 
@@ -15,10 +15,7 @@ pub struct StatusBar {
     vertices: wgpu::Buffer,
     uniform_buffer: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
-    left_text_renderer: TextRenderer,
-    right_text_renderer: TextRenderer,
-    recording_dot_renderer: TextRenderer,
-    recording_timer_renderer: TextRenderer,
+    text_renderer: TextRenderer,
     status: Arc<RwLock<BackendStatus>>,
     recording_indicator_color: [f32; 4],
     show_recording_indicator: bool,
@@ -121,28 +118,7 @@ impl StatusBar {
             usage: wgpu::BufferUsages::VERTEX,
         });
 
-        let left_text_renderer = TextRenderer::new(
-            Arc::new(device.clone()),
-            Arc::new(queue.clone()),
-            size,
-            config.format,
-        );
-
-        let right_text_renderer = TextRenderer::new(
-            Arc::new(device.clone()),
-            Arc::new(queue.clone()),
-            size,
-            config.format,
-        );
-
-        let recording_dot_renderer = TextRenderer::new(
-            Arc::new(device.clone()),
-            Arc::new(queue.clone()),
-            size,
-            config.format,
-        );
-
-        let recording_timer_renderer = TextRenderer::new(
+        let text_renderer = TextRenderer::new(
             Arc::new(device.clone()),
             Arc::new(queue.clone()),
             size,
@@ -154,10 +130,7 @@ impl StatusBar {
             vertices,
             uniform_buffer,
             bind_group,
-            left_text_renderer,
-            right_text_renderer,
-            recording_dot_renderer,
-            recording_timer_renderer,
+            text_renderer,
             status,
             recording_indicator_color: ui_config.effective_recording_indicator_color(),
             show_recording_indicator: ui_config.show_recording_indicator,
@@ -181,17 +154,11 @@ impl StatusBar {
     }
 
     pub fn trim_atlases(&mut self) {
-        self.left_text_renderer.trim_atlas();
-        self.right_text_renderer.trim_atlas();
-        self.recording_dot_renderer.trim_atlas();
-        self.recording_timer_renderer.trim_atlas();
+        self.text_renderer.trim_atlas();
     }
 
     pub fn resize(&mut self, size: PhysicalSize<u32>) {
-        self.left_text_renderer.resize(size);
-        self.right_text_renderer.resize(size);
-        self.recording_dot_renderer.resize(size);
-        self.recording_timer_renderer.resize(size);
+        self.text_renderer.resize(size);
     }
 
     pub fn render(
@@ -341,53 +308,35 @@ impl StatusBar {
         let text_scale = 1.0;
         let text_y_offset = 5.0;
         let left_padding = 10.0;
+        let text_y = bar_y as f32 + text_y_offset;
 
-        // Measure prefix width for precise status text placement
-        let prefix_width = self
-            .left_text_renderer
-            .measure_text(&prefix_text, text_scale);
-
-        // Render prefix text: "BackendName · ModelName · "
-        self.left_text_renderer.render_text(
-            view,
-            encoder,
-            &prefix_text,
-            bar_x as f32 + left_padding,
-            bar_y as f32 + text_y_offset,
-            text_scale,
-            left_color,
-            bar_width,
-            bar_height,
-            None,
-        );
-
-        // Render status text right after the prefix, with its own color
+        let prefix_width = self.text_renderer.measure_text(&prefix_text, text_scale);
         let status_x = bar_x as f32 + left_padding + prefix_width;
 
-        self.right_text_renderer.render_text(
-            view,
-            encoder,
-            &status_text,
-            status_x,
-            bar_y as f32 + text_y_offset,
-            text_scale,
-            status_color,
-            bar_width,
-            bar_height,
-            None,
-        );
+        let dot_text = "\u{25CF}";
+        let timer_text: String;
+        let mut items = Vec::with_capacity(4);
+        items.push(TextBatchItem {
+            text: &prefix_text,
+            x: bar_x as f32 + left_padding,
+            y: text_y,
+            color: left_color,
+        });
+        items.push(TextBatchItem {
+            text: &status_text,
+            x: status_x,
+            y: text_y,
+            color: status_color,
+        });
 
-        // Render recording indicator on the right side
         if is_recording {
             if let Some(elapsed) = recording_elapsed {
                 let total_secs = elapsed.as_secs();
                 let minutes = total_secs / 60;
                 let seconds = total_secs % 60;
-                let timer_text = format!("{minutes}:{seconds:02}");
+                timer_text = format!("{minutes}:{seconds:02}");
 
                 let pulse_alpha = 0.5 + 0.5 * self.pulse_phase.sin();
-                let dot_text = "\u{25CF}"; // filled circle
-
                 let dot_color: [f32; 4] = [
                     self.recording_indicator_color[0],
                     self.recording_indicator_color[1],
@@ -397,14 +346,11 @@ impl StatusBar {
                 let timer_color: [f32; 4] = [0.9, 0.9, 0.9, 0.9];
 
                 let dot_width = if self.show_recording_indicator {
-                    self.recording_dot_renderer
-                        .measure_text(dot_text, text_scale)
+                    self.text_renderer.measure_text(dot_text, text_scale)
                 } else {
                     0.0
                 };
-                let timer_width = self
-                    .recording_timer_renderer
-                    .measure_text(&timer_text, text_scale);
+                let timer_width = self.text_renderer.measure_text(&timer_text, text_scale);
                 let spacing = 4.0;
                 let total_right_width = if self.show_recording_indicator {
                     dot_width + spacing + timer_width
@@ -415,37 +361,28 @@ impl StatusBar {
                     bar_x as f32 + bar_width as f32 - total_right_width - left_padding;
 
                 if self.show_recording_indicator {
-                    self.recording_dot_renderer.render_text(
-                        view,
-                        encoder,
-                        dot_text,
-                        right_start_x,
-                        bar_y as f32 + text_y_offset,
-                        text_scale,
-                        dot_color,
-                        bar_width,
-                        bar_height,
-                        None,
-                    );
+                    items.push(TextBatchItem {
+                        text: dot_text,
+                        x: right_start_x,
+                        y: text_y,
+                        color: dot_color,
+                    });
                 }
 
-                self.recording_timer_renderer.render_text(
-                    view,
-                    encoder,
-                    &timer_text,
-                    if self.show_recording_indicator {
+                items.push(TextBatchItem {
+                    text: &timer_text,
+                    x: if self.show_recording_indicator {
                         right_start_x + dot_width + spacing
                     } else {
                         right_start_x
                     },
-                    bar_y as f32 + text_y_offset,
-                    text_scale,
-                    timer_color,
-                    bar_width,
-                    bar_height,
-                    None,
-                );
+                    y: text_y,
+                    color: timer_color,
+                });
             }
         }
+
+        self.text_renderer
+            .render_text_batch(view, encoder, &items, text_scale, bar_width);
     }
 }

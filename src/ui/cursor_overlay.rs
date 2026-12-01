@@ -17,7 +17,7 @@ use winit::window::{Window, WindowAttributes, WindowId};
 use super::shapes::{
     glass, Shape, ShapeRenderer, Spring, CROSS, FLAT, ICON, INK, INK_2, OUTLINE, PANEL, SILVER_BAR,
 };
-use super::text_renderer::{Label, TextRenderer};
+use super::text_renderer::{Label, SpansDraw, TextDraw, TextRenderer};
 use crate::config::{AppConfig, CursorBubble, DisplayMode, OutputMode};
 use crate::hotkey::{HotkeyState, SharedHotkeyState};
 
@@ -407,6 +407,7 @@ pub struct CursorOverlay {
     last_draw: Instant,
     fft: Arc<dyn rustfft::Fft<f32>>,
     fft_buffer: Vec<rustfft::num_complex::Complex<f32>>,
+    hann_window: [f32; FFT_SIZE],
     /// Shape of the newest spectrum per band, 0..1 relative to the loudest band.
     spectrum: [f32; BANDS.len()],
     /// Level of the newest audio, refreshed every frame while recording.
@@ -508,6 +509,9 @@ impl CursorOverlay {
             last_draw: now,
             fft: rustfft::FftPlanner::new().plan_fft_forward(FFT_SIZE),
             fft_buffer: vec![rustfft::num_complex::Complex::new(0.0, 0.0); FFT_SIZE],
+            hann_window: std::array::from_fn(|i| {
+                0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / (FFT_SIZE - 1) as f32).cos()
+            }),
             spectrum: [0.0; BANDS.len()],
             live: 0.0,
             bars: [Spring::default(); BARS],
@@ -1083,18 +1087,27 @@ impl CursorOverlay {
 
     /// The first word of the longest end of `words` that fits in `lines` lines.
     fn tail_start(&mut self, words: &[&str], lines: usize) -> usize {
-        let limit = self.measure_bubble(&vec!["A"; lines].join("\n")).1 + 0.5;
-        let mut from = words.len();
-        while from > 0 {
-            let ellipsis = if from > 1 { "\u{2026} " } else { "" };
-            let candidate = format!("{ellipsis}{}", words[from - 1..].join(" "));
-            if self.measure_bubble(&candidate).1 > limit {
-                break;
-            }
-            from -= 1;
+        if words.len() <= 1 {
+            return 0;
         }
-        // At least the last word, also when it alone is wider than the bubble.
-        from.min(words.len().saturating_sub(1))
+        let limit = self.measure_bubble(&vec!["A"; lines].join("\n")).1 + 0.5;
+        if self.measure_bubble(&words.join(" ")).1 <= limit {
+            return 0;
+        }
+        // Every start >= 1 carries the leading ellipsis, so wrapped height
+        // never increases as `start` moves right.
+        let mut lo = 1usize;
+        let mut hi = words.len() - 1;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let candidate = format!("\u{2026} {}", words[mid..].join(" "));
+            if self.measure_bubble(&candidate).1 <= limit {
+                hi = mid;
+            } else {
+                lo = mid + 1;
+            }
+        }
+        lo
     }
 
     fn show_result(&mut self, now: Instant) {
@@ -1241,7 +1254,8 @@ impl CursorOverlay {
         known: &[Option<Instant>],
     ) {
         let now = Instant::now();
-        if self.bubble.is_none() {
+        let is_new_bubble = self.bubble.is_none();
+        if is_new_bubble {
             self.bubble_at = None;
             self.bubble_pos = None;
             self.bubble_since = now;
@@ -1258,7 +1272,12 @@ impl CursorOverlay {
             .filter(|&i| known.get(i).copied().flatten().is_none())
             .count();
         let stagger = WORD_STAGGER.min(REVEAL_SPAN / fresh.max(1) as u32);
-        let start = now + Duration::from_millis(80);
+        // Only delay word fade-in while a new bubble panel fades in; live updates reveal immediately.
+        let start = if is_new_bubble {
+            now + Duration::from_millis(80)
+        } else {
+            now
+        };
         let mut next = start;
         let word_since = (0..count)
             .map(|i| match known.get(i).copied().flatten() {
@@ -1515,9 +1534,7 @@ impl CursorOverlay {
             let n = tail.len();
             for (i, slot) in self.fft_buffer.iter_mut().enumerate() {
                 let sample = if i < n { tail[i] } else { 0.0 };
-                let hann =
-                    0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / (FFT_SIZE - 1) as f32).cos();
-                *slot = rustfft::num_complex::Complex::new(sample * hann, 0.0);
+                *slot = rustfft::num_complex::Complex::new(sample * self.hann_window[i], 0.0);
             }
         }
         self.fft.process(&mut self.fft_buffer);
@@ -1761,45 +1778,43 @@ impl CursorOverlay {
             renderer.shapes.draw(&mut pass, 0..count as u32);
         }
 
-        let timer_drawn = scene.timer.is_some();
-        if let Some((text, x, y, scale, alpha)) = scene.timer {
-            renderer.text.render_text(
-                &view,
-                &mut encoder,
-                &text,
-                x,
-                y,
-                scale,
-                [0.17, 0.2, 0.26, alpha],
-                text_area_width(200.0 * sf),
-                (40.0 * sf) as u32,
-                None,
-            );
-        }
-        if let (Some((x, y, alpha)), Some(bubble)) = (scene.bubble_text, &self.bubble) {
-            if timer_drawn {
-                // glyphon keeps one vertex buffer, so the timer must draw before
-                // the bubble text is prepared.
-                self.queue.submit(Some(encoder.finish()));
-                encoder = self
-                    .device
-                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                        label: Some("Cursor Overlay Bubble Text"),
-                    });
+        let timer_draw = scene
+            .timer
+            .as_ref()
+            .map(|(text, x, y, scale, alpha)| TextDraw {
+                text,
+                x: *x,
+                y: *y,
+                scale: *scale,
+                color: [0.17, 0.2, 0.26, *alpha],
+                area_width: text_area_width(200.0 * sf),
+            });
+        let bubble_spans = match (scene.bubble_text, &self.bubble) {
+            (Some((x, y, alpha)), Some(bubble)) => {
+                let pad = (13.0 * sf, 10.0 * sf);
+                let spans = reveal_spans(bubble, now, alpha);
+                Some((
+                    spans,
+                    x + pad.0,
+                    y + pad.1,
+                    text_area_width(bubble.size.0 - 2.0 * pad.0 - CLOSE_SPACE * sf),
+                ))
             }
-            let pad = (13.0 * sf, 10.0 * sf);
-            let spans = reveal_spans(bubble, now, alpha);
-            renderer.text.render_spans(
-                &view,
-                &mut encoder,
-                &spans,
-                x + pad.0,
-                y + pad.1,
-                BUBBLE_FONT_SCALE * sf,
-                1.1,
-                text_area_width(bubble.size.0 - 2.0 * pad.0 - CLOSE_SPACE * sf),
-            );
-        }
+            _ => None,
+        };
+        let spans_draw = bubble_spans
+            .as_ref()
+            .map(|(spans, x, y, area_width)| SpansDraw {
+                spans,
+                x: *x,
+                y: *y,
+                scale: BUBBLE_FONT_SCALE * sf,
+                line_height: 1.1,
+                area_width: *area_width,
+            });
+        renderer
+            .text
+            .render_text_and_spans(&view, &mut encoder, timer_draw, spans_draw);
 
         renderer
             .text
@@ -2325,11 +2340,14 @@ fn align_words(old: &[ShownWord], new: &[&str]) -> Vec<Option<Instant>> {
     }
     let (a, b) = (&old[o0..], &new[n0..]);
     let (n, m) = (a.len(), b.len());
+    // Pre-normalize words once so the O(n*m) LCS loop allocates nothing.
+    let a_norm: Vec<String> = a.iter().map(|w| normalize_word(&w.word)).collect();
+    let b_norm: Vec<String> = b.iter().map(|w| normalize_word(w)).collect();
     let at = |i: usize, j: usize| i * (m + 1) + j;
     let mut lcs = vec![0u16; (n + 1) * (m + 1)];
     for i in (0..n).rev() {
         for j in (0..m).rev() {
-            lcs[at(i, j)] = if same_word(&a[i].word, b[j]) {
+            lcs[at(i, j)] = if a_norm[i] == b_norm[j] {
                 lcs[at(i + 1, j + 1)] + 1
             } else {
                 lcs[at(i + 1, j)].max(lcs[at(i, j + 1)])
@@ -2338,7 +2356,7 @@ fn align_words(old: &[ShownWord], new: &[&str]) -> Vec<Option<Instant>> {
     }
     let (mut i, mut j) = (0, 0);
     while i < n && j < m {
-        if same_word(&a[i].word, b[j]) {
+        if a_norm[i] == b_norm[j] {
             kept[n0 + j] = Some(a[i].since);
             i += 1;
             j += 1;
@@ -2351,15 +2369,21 @@ fn align_words(old: &[ShownWord], new: &[&str]) -> Vec<Option<Instant>> {
     kept
 }
 
+fn normalize_word(w: &str) -> String {
+    w.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
 /// Whether two words are the same apart from case and punctuation.
 fn same_word(a: &str, b: &str) -> bool {
-    let letters = |w: &str| {
+    fn letters(w: &str) -> impl Iterator<Item = char> + '_ {
         w.chars()
             .filter(|c| c.is_alphanumeric())
             .flat_map(char::to_lowercase)
-            .collect::<String>()
-    };
-    letters(a) == letters(b)
+    }
+    letters(a).eq(letters(b))
 }
 
 /// The bubble text as spans whose words fade in at their own times, then the note.

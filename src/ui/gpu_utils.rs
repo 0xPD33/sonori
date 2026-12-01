@@ -172,7 +172,7 @@ pub fn request_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Qu
             max_push_constant_size: 128,
             ..wgpu::Limits::default()
         },
-        memory_hints: wgpu::MemoryHints::default(),
+        memory_hints: wgpu::MemoryHints::MemoryUsage,
         trace: wgpu::Trace::Off,
     }))
     .map_err(|e| {

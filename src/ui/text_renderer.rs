@@ -17,6 +17,7 @@ pub struct TextRenderer {
     atlas: TextAtlas,
     renderer: GlyphonTextRenderer,
     buffer: Buffer,
+    spans_buffer: Buffer,
     device: Arc<Device>,
     queue: Arc<Queue>,
     size: PhysicalSize<u32>,
@@ -24,13 +25,31 @@ pub struct TextRenderer {
     _cache_ref: Cache,
     viewport: Viewport,
     cached_layout: Option<CachedTextLayout>,
-    /// Last `measure_text` input and result; the status bar measures the same
-    /// text every frame, and reshaping it each time costs more than drawing it.
-    cached_measure: Option<(String, f32, f32)>,
+    cached_spans: Option<CachedSpansLayout>,
+    /// Cached `measure_text` widths keyed by `(text, scale_bits)`.
+    cached_measure: Vec<(String, u32, f32)>,
+    /// Shaped buffers for `render_text_batch`, by slot.
+    batch_buffers: Vec<(BatchKey, Buffer)>,
     /// Shaped buffers for `render_labels`, by slot.
     label_buffers: Vec<(LabelKey, Buffer)>,
     label_widths: Vec<(LabelKey, f32)>,
     /// Body text uses the bundled Inter instead of the system sans.
+    bundled_font: bool,
+}
+
+/// One body-text entry for `render_text_batch`.
+pub struct TextBatchItem<'a> {
+    pub text: &'a str,
+    pub x: f32,
+    pub y: f32,
+    pub color: [f32; 4],
+}
+
+#[derive(Default, PartialEq)]
+struct BatchKey {
+    text: String,
+    font_size_bits: u32,
+    buffer_width_bits: u32,
     bundled_font: bool,
 }
 
@@ -68,6 +87,43 @@ struct CachedTextLayout {
     color: [u8; 4],
 }
 
+struct CachedSpansLayout {
+    spans: Vec<(String, [u8; 4])>,
+    font_size_bits: u32,
+    line_height_bits: u32,
+    buffer_width_bits: u32,
+    bundled_font: bool,
+}
+
+/// Parameters for drawing one body-text string alongside rich spans.
+pub struct TextDraw<'a> {
+    pub text: &'a str,
+    pub x: f32,
+    pub y: f32,
+    pub scale: f32,
+    pub color: [f32; 4],
+    pub area_width: u32,
+}
+
+/// Parameters for drawing one rich-span paragraph.
+pub struct SpansDraw<'a> {
+    pub spans: &'a [(&'a str, [f32; 4])],
+    pub x: f32,
+    pub y: f32,
+    pub scale: f32,
+    pub line_height: f32,
+    pub area_width: u32,
+}
+
+fn rgba_u8(c: [f32; 4]) -> [u8; 4] {
+    [
+        (c[0] * 255.0) as u8,
+        (c[1] * 255.0) as u8,
+        (c[2] * 255.0) as u8,
+        (c[3].clamp(0.0, 1.0) * 255.0) as u8,
+    ]
+}
+
 impl TextRenderer {
     /// Create a new text renderer
     pub fn new(
@@ -87,14 +143,28 @@ impl TextRenderer {
         surface_format: wgpu::TextureFormat,
         color_mode: ColorMode,
     ) -> Self {
-        // Create font system and cache
-        // Parses all system fonts; slow, and far slower in debug builds.
-        let mut font_system = FontSystem::new();
-        // Labels use the bundled Inter, so they look the same on every system.
-        // A system sans without a Medium face made cosmic-text fall back to a serif.
-        for face in [LABEL_FONT_MEDIUM, LABEL_FONT_SEMIBOLD] {
-            font_system.db_mut().load_font_data(face.to_vec());
-        }
+        Self::with_color_mode_and_font_system(device, queue, size, surface_format, color_mode, None)
+    }
+
+    /// Reuses an existing `FontSystem` when supplied, skipping the system font scan.
+    pub fn with_color_mode_and_font_system(
+        device: Arc<Device>,
+        queue: Arc<Queue>,
+        size: PhysicalSize<u32>,
+        surface_format: wgpu::TextureFormat,
+        color_mode: ColorMode,
+        font_system: Option<FontSystem>,
+    ) -> Self {
+        let mut font_system = font_system.unwrap_or_else(|| {
+            // Parses all system fonts; slow, and far slower in debug builds.
+            let mut fs = FontSystem::new();
+            // Labels use the bundled Inter, so they look the same on every system.
+            // A system sans without a Medium face made cosmic-text fall back to a serif.
+            for face in [LABEL_FONT_MEDIUM, LABEL_FONT_SEMIBOLD] {
+                fs.db_mut().load_font_data(face.to_vec());
+            }
+            fs
+        });
         let cache = SwashCache::new();
 
         // Create a cache for the TextAtlas
@@ -113,9 +183,15 @@ impl TextRenderer {
 
         // Create text buffer with smaller default metrics for less intrusive text
         let mut buffer = Buffer::new(&mut font_system, Metrics::new(16.0, 20.0));
+        let mut spans_buffer = Buffer::new(&mut font_system, Metrics::new(16.0, 20.0));
 
         // Set the buffer size to match the window size
         buffer.set_size(
+            &mut font_system,
+            Some(size.width as f32),
+            Some(size.height as f32),
+        );
+        spans_buffer.set_size(
             &mut font_system,
             Some(size.width as f32),
             Some(size.height as f32),
@@ -127,6 +203,7 @@ impl TextRenderer {
             atlas,
             renderer,
             buffer,
+            spans_buffer,
             device,
             queue,
             size,
@@ -134,19 +211,31 @@ impl TextRenderer {
             _cache_ref: cache_ref,
             viewport,
             cached_layout: None,
-            cached_measure: None,
+            cached_spans: None,
+            cached_measure: Vec::new(),
+            batch_buffers: Vec::new(),
             label_buffers: Vec::new(),
             label_widths: Vec::new(),
             bundled_font: false,
         }
     }
 
+    /// Returns the font database so a rebuilt window can reuse it.
+    pub fn into_font_system(self) -> FontSystem {
+        self.font_system
+    }
+
     /// Resize the text renderer
     pub fn resize(&mut self, size: PhysicalSize<u32>) {
         self.size = size;
 
-        // Update the buffer size
+        // Update the buffer sizes
         self.buffer.set_size(
+            &mut self.font_system,
+            Some(size.width as f32),
+            Some(size.height as f32),
+        );
+        self.spans_buffer.set_size(
             &mut self.font_system,
             Some(size.width as f32),
             Some(size.height as f32),
@@ -161,7 +250,8 @@ impl TextRenderer {
             },
         );
         self.cached_layout = None;
-        self.cached_measure = None;
+        self.cached_spans = None;
+        self.cached_measure.clear();
     }
 
     /// Measure the rendered width of text at a given scale (single line, no wrapping)
@@ -169,10 +259,15 @@ impl TextRenderer {
         if text.is_empty() {
             return 0.0;
         }
-        if let Some((cached_text, cached_scale, width)) = &self.cached_measure {
-            if cached_text == text && *cached_scale == scale {
-                return *width;
-            }
+        let scale_bits = scale.to_bits();
+        if let Some((_, _, width)) =
+            self.cached_measure
+                .iter()
+                .find(|(cached_text, cached_scale, _)| {
+                    cached_text == text && *cached_scale == scale_bits
+                })
+        {
+            return *width;
         }
         self.cached_layout = None;
         self.buffer.lines.clear();
@@ -194,7 +289,11 @@ impl TextRenderer {
             .map(|run| run.line_w)
             .next()
             .unwrap_or(0.0);
-        self.cached_measure = Some((text.to_string(), scale, width));
+        if self.cached_measure.len() >= 64 {
+            self.cached_measure.clear();
+        }
+        self.cached_measure
+            .push((text.to_string(), scale_bits, width));
         width
     }
 
@@ -283,9 +382,72 @@ impl TextRenderer {
         self.draw_buffer(view, encoder, x, y, text_color, clip_rect);
     }
 
+    fn layout_spans(
+        &mut self,
+        spans: &[(&str, [f32; 4])],
+        scale: f32,
+        line_height: f32,
+        area_width: u32,
+    ) -> Color {
+        let font_size = 10.0 * scale;
+        let buffer_width = area_width as f32 - (LEFT_MARGIN + RIGHT_MARGIN);
+        let font_size_bits = font_size.to_bits();
+        let line_height_bits = line_height.to_bits();
+        let buffer_width_bits = buffer_width.to_bits();
+        let bundled_font = self.bundled_font;
+
+        let needs_layout = self.cached_spans.as_ref().is_none_or(|cached| {
+            cached.font_size_bits != font_size_bits
+                || cached.line_height_bits != line_height_bits
+                || cached.buffer_width_bits != buffer_width_bits
+                || cached.bundled_font != bundled_font
+                || cached.spans.len() != spans.len()
+                || cached
+                    .spans
+                    .iter()
+                    .zip(spans)
+                    .any(|((ct, cc), (t, c))| ct != t || *cc != rgba_u8(*c))
+        });
+
+        let to_color = |rgba: [u8; 4]| Color::rgba(rgba[0], rgba[1], rgba[2], rgba[3]);
+        if needs_layout {
+            let base = Attrs::new().family(self.body_family());
+            self.spans_buffer.lines.clear();
+            self.spans_buffer.set_metrics(
+                &mut self.font_system,
+                Metrics::new(font_size, font_size * line_height),
+            );
+            self.spans_buffer
+                .set_size(&mut self.font_system, Some(buffer_width), None);
+            self.spans_buffer.set_rich_text(
+                &mut self.font_system,
+                spans
+                    .iter()
+                    .map(|(text, color)| (*text, base.clone().color(to_color(rgba_u8(*color))))),
+                &base,
+                Shaping::Advanced,
+                None,
+            );
+            self.spans_buffer
+                .shape_until_scroll(&mut self.font_system, true);
+            self.cached_spans = Some(CachedSpansLayout {
+                spans: spans
+                    .iter()
+                    .map(|(text, color)| ((*text).to_string(), rgba_u8(*color)))
+                    .collect(),
+                font_size_bits,
+                line_height_bits,
+                buffer_width_bits,
+                bundled_font,
+            });
+        }
+        spans
+            .first()
+            .map_or(Color::rgba(0, 0, 0, 0), |(_, c)| to_color(rgba_u8(*c)))
+    }
+
     /// Renders `spans` (each text with its own color) as one wrapped paragraph,
-    /// so single words can fade on their own. `line_height` is a multiple of the
-    /// font size. It lays the text out on every call.
+    /// reusing the shaped buffer when text and colors are unchanged.
     pub fn render_spans(
         &mut self,
         view: &TextureView,
@@ -297,39 +459,109 @@ impl TextRenderer {
         line_height: f32,
         area_width: u32,
     ) {
-        let font_size = 10.0 * scale;
-        self.cached_layout = None;
-        self.buffer.lines.clear();
-        self.buffer.set_metrics(
-            &mut self.font_system,
-            Metrics::new(font_size, font_size * line_height),
-        );
-        let buffer_width = area_width as f32 - (LEFT_MARGIN + RIGHT_MARGIN);
-        self.buffer
-            .set_size(&mut self.font_system, Some(buffer_width), None);
-        let to_color = |c: &[f32; 4]| {
-            Color::rgba(
-                (c[0] * 255.0) as u8,
-                (c[1] * 255.0) as u8,
-                (c[2] * 255.0) as u8,
-                (c[3] * 255.0) as u8,
-            )
-        };
-        let base = Attrs::new().family(self.body_family());
-        self.buffer.set_rich_text(
-            &mut self.font_system,
-            spans
-                .iter()
-                .map(|(text, color)| (*text, base.clone().color(to_color(color)))),
-            &base,
-            Shaping::Advanced,
+        self.render_text_and_spans(
+            view,
+            encoder,
             None,
+            Some(SpansDraw {
+                spans,
+                x,
+                y,
+                scale,
+                line_height,
+                area_width,
+            }),
         );
-        self.buffer.shape_until_scroll(&mut self.font_system, true);
-        let default = spans
-            .first()
-            .map_or(Color::rgba(0, 0, 0, 0), |(_, c)| to_color(c));
-        self.draw_buffer(view, encoder, x, y, default, None);
+    }
+
+    /// Draws an optional body-text string and optional rich-span paragraph in one
+    /// prepare call and render pass, avoiding a mid-frame queue submit.
+    pub fn render_text_and_spans(
+        &mut self,
+        view: &TextureView,
+        encoder: &mut wgpu::CommandEncoder,
+        text: Option<TextDraw<'_>>,
+        spans: Option<SpansDraw<'_>>,
+    ) {
+        let text_area_spec = text.filter(|t| !t.text.is_empty()).map(|t| {
+            let color = self.layout_text(t.text, t.scale, t.color, t.area_width);
+            (t.x, t.y, color)
+        });
+        let spans_area_spec = spans.filter(|s| !s.spans.is_empty()).map(|s| {
+            let color = self.layout_spans(s.spans, s.scale, s.line_height, s.area_width);
+            (s.x, s.y, color)
+        });
+        if text_area_spec.is_none() && spans_area_spec.is_none() {
+            return;
+        }
+        self.viewport.update(
+            &self.queue,
+            Resolution {
+                width: self.size.width,
+                height: self.size.height,
+            },
+        );
+        let bounds = TextBounds {
+            left: 0,
+            top: 0,
+            right: self.size.width as i32,
+            bottom: self.size.height as i32,
+        };
+        let mut areas = Vec::with_capacity(2);
+        if let Some((x, y, default_color)) = text_area_spec {
+            areas.push(TextArea {
+                buffer: &self.buffer,
+                left: x,
+                top: y,
+                scale: 1.0,
+                bounds,
+                default_color,
+                custom_glyphs: &[],
+            });
+        }
+        if let Some((x, y, default_color)) = spans_area_spec {
+            areas.push(TextArea {
+                buffer: &self.spans_buffer,
+                left: x,
+                top: y,
+                scale: 1.0,
+                bounds,
+                default_color,
+                custom_glyphs: &[],
+            });
+        }
+        if self
+            .renderer
+            .prepare(
+                &self.device,
+                &self.queue,
+                &mut self.font_system,
+                &mut self.atlas,
+                &self.viewport,
+                areas,
+                &mut self.cache,
+            )
+            .is_err()
+        {
+            return;
+        }
+        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Text Render Pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+        let _ = self
+            .renderer
+            .render(&self.atlas, &self.viewport, &mut render_pass);
     }
 
     fn draw_buffer(
@@ -407,7 +639,125 @@ impl TextRenderer {
     pub fn use_bundled_font(&mut self) {
         self.bundled_font = true;
         self.cached_layout = None;
-        self.cached_measure = None;
+        self.cached_spans = None;
+        self.cached_measure.clear();
+    }
+
+    /// Draws multiple body-text items in one prepare and render pass.
+    pub fn render_text_batch(
+        &mut self,
+        view: &TextureView,
+        encoder: &mut wgpu::CommandEncoder,
+        items: &[TextBatchItem<'_>],
+        scale: f32,
+        area_width: u32,
+    ) {
+        let font_size = 10.0 * scale;
+        let buffer_width = (area_width as f32 - (LEFT_MARGIN + RIGHT_MARGIN)).max(1.0);
+        let mut active: Vec<(usize, &TextBatchItem<'_>)> = Vec::with_capacity(items.len());
+        for (i, item) in items.iter().enumerate() {
+            if item.text.is_empty() {
+                continue;
+            }
+            self.batch_buffer(i, item.text, font_size, buffer_width);
+            active.push((i, item));
+        }
+        if active.is_empty() {
+            return;
+        }
+        self.viewport.update(
+            &self.queue,
+            Resolution {
+                width: self.size.width,
+                height: self.size.height,
+            },
+        );
+        let bounds = TextBounds {
+            left: 0,
+            top: 0,
+            right: self.size.width as i32,
+            bottom: self.size.height as i32,
+        };
+        let to_color = |c: [f32; 4]| {
+            Color::rgba(
+                (c[0] * 255.0) as u8,
+                (c[1] * 255.0) as u8,
+                (c[2] * 255.0) as u8,
+                (c[3].clamp(0.0, 1.0) * 255.0) as u8,
+            )
+        };
+        let areas = active.iter().map(|&(slot, item)| TextArea {
+            buffer: &self.batch_buffers[slot].1,
+            left: item.x,
+            top: item.y,
+            scale: 1.0,
+            bounds,
+            default_color: to_color(item.color),
+            custom_glyphs: &[],
+        });
+        if self
+            .renderer
+            .prepare(
+                &self.device,
+                &self.queue,
+                &mut self.font_system,
+                &mut self.atlas,
+                &self.viewport,
+                areas,
+                &mut self.cache,
+            )
+            .is_err()
+        {
+            return;
+        }
+        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Text Batch Render Pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+        let _ = self
+            .renderer
+            .render(&self.atlas, &self.viewport, &mut render_pass);
+    }
+
+    fn batch_buffer(&mut self, index: usize, text: &str, font_size: f32, buffer_width: f32) {
+        while self.batch_buffers.len() <= index {
+            let buffer = Buffer::new(&mut self.font_system, Metrics::new(16.0, 20.0));
+            self.batch_buffers.push((BatchKey::default(), buffer));
+        }
+        let key = BatchKey {
+            text: text.to_string(),
+            font_size_bits: font_size.to_bits(),
+            buffer_width_bits: buffer_width.to_bits(),
+            bundled_font: self.bundled_font,
+        };
+        let family = self.body_family();
+        let (cached, buffer) = &mut self.batch_buffers[index];
+        if *cached != key {
+            buffer.lines.clear();
+            buffer.set_metrics(
+                &mut self.font_system,
+                Metrics::new(font_size, font_size * 1.1),
+            );
+            buffer.set_size(&mut self.font_system, Some(buffer_width), None);
+            buffer.set_text(
+                &mut self.font_system,
+                text,
+                &Attrs::new().family(family),
+                Shaping::Advanced,
+            );
+            buffer.shape_until_scroll(&mut self.font_system, true);
+            *cached = key;
+        }
     }
 
     fn body_family(&self) -> Family<'static> {

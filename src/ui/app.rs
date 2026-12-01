@@ -97,6 +97,7 @@ pub fn run_with_audio_data(handles: UiHandles) {
         settings_window: None,
         settings_window_id: None,
         settings_position: None,
+        settings_font_system: None,
         window_drag: None,
         orphaned_since: None,
         overlay_created: false,
@@ -132,6 +133,8 @@ pub struct WindowApp {
     pub settings_window_id: Option<WindowId>,
     /// Where the user last dragged Settings, in logical px; kept until Sonori quits.
     settings_position: Option<(f64, f64)>,
+    /// Reused across Settings opens to skip repeated system font scans.
+    settings_font_system: Option<glyphon::FontSystem>,
     window_drag: Option<WindowDragState>,
     /// When the overlay was first seen without a live output; see `check_orphaned_windows`.
     orphaned_since: Option<Instant>,
@@ -246,6 +249,7 @@ impl WindowApp {
                     &self.config,
                     handles,
                     self.settings_position,
+                    &mut self.settings_font_system,
                 ) {
                     Ok(settings_win) => settings_win,
                     Err(e) => {
@@ -267,7 +271,13 @@ impl WindowApp {
     /// builds the overlay again on a new device; Settings opens again if it was open.
     fn drop_lost_gpu(&mut self, event_loop: &dyn ActiveEventLoop) {
         eprintln!("GPU device lost; rebuilding the windows on a new device");
-        let settings_open = self.settings_window.take().is_some();
+        let settings_open = if let Some(sw) = self.settings_window.take() {
+            self.settings_position = sw.position();
+            self.settings_font_system = Some(sw.into_font_system());
+            true
+        } else {
+            false
+        };
         self.settings_window_id = None;
         self.cursor_overlay = None;
         self.windows.clear();
@@ -857,11 +867,6 @@ impl ApplicationHandler for WindowApp {
     }
 
     fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
-        // Poll tokio runtime to allow async tasks to progress
-        tokio::task::spawn(async {
-            tokio::task::yield_now().await;
-        });
-
         // Periodic check when event loop is idle - ensures shutdown happens even without events
         if let Some(running) = &self.running {
             if !running.load(std::sync::atomic::Ordering::Relaxed) {
@@ -1087,6 +1092,7 @@ impl ApplicationHandler for WindowApp {
             if close_settings {
                 if let Some(sw) = self.settings_window.take() {
                     self.settings_position = sw.position();
+                    self.settings_font_system = Some(sw.into_font_system());
                 }
                 self.settings_window_id = None;
             }

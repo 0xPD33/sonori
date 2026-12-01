@@ -102,6 +102,7 @@ impl SettingsWindow {
         initial_config: &AppConfig,
         handles: SettingsHandles,
         position: Option<(f64, f64)>,
+        font_system: &mut Option<glyphon::FontSystem>,
     ) -> Result<Self, String> {
         let window: Arc<dyn Window> = Arc::from(window);
         let (adapter, device, queue) = (&gpu.adapter, gpu.device.clone(), gpu.queue.clone());
@@ -153,12 +154,13 @@ impl SettingsWindow {
         }
 
         let shapes = ShapeRenderer::new(&device, format);
-        let text = TextRenderer::with_color_mode(
+        let text = TextRenderer::with_color_mode_and_font_system(
             Arc::new(device.clone()),
             Arc::new(queue.clone()),
             size,
             format,
             glyphon::ColorMode::Web,
+            font_system.take(),
         );
         let now = Instant::now();
         window.request_redraw();
@@ -191,6 +193,11 @@ impl SettingsWindow {
     /// Where the window sits on its output, if the user moved it.
     pub fn position(&self) -> Option<(f64, f64)> {
         self.position
+    }
+
+    /// Returns the font database so the next Settings window opens without rescanning fonts.
+    pub fn into_font_system(self) -> glyphon::FontSystem {
+        self.text.into_font_system()
     }
 
     pub fn close_requested(&self) -> bool {
