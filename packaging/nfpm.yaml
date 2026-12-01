@@ -27,6 +27,14 @@ contents:
     dst: /usr/lib/sonori/libonnxruntime.so.1
     file_info:
       mode: 0755
+  - src: target/pkg-stage/lib/libssl.so.3
+    dst: /usr/lib/sonori/libssl.so.3
+    file_info:
+      mode: 0755
+  - src: target/pkg-stage/lib/libcrypto.so.3
+    dst: /usr/lib/sonori/libcrypto.so.3
+    file_info:
+      mode: 0755
   - src: desktop/dev.sonori.desktop
     dst: /usr/share/applications/dev.sonori.desktop
     file_info:
@@ -91,25 +99,25 @@ contents:
 overrides:
   deb:
     depends:
+      - ca-certificates
       - "libasound2t64 | libasound2"
       - libvulkan1
       - libgomp1
       - libstdc++6
       - libxkbcommon0
       - libportaudio2
-      - "libssl3t64 | libssl3"
     recommends:
       - wl-clipboard
       - wtype
   rpm:
     depends:
+      - ca-certificates
       - alsa-lib
       - vulkan-loader
       - libgomp
       - libstdc++
       - libxkbcommon
       - portaudio
-      - openssl-libs
     recommends:
       - wl-clipboard
       - wtype

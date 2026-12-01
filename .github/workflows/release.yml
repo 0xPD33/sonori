@@ -41,9 +41,9 @@ jobs:
           # Debian 12 ships Vulkan 1.3.239 headers, while ggml-vulkan needs VK_EXT_layer_settings (>= 1.3.268).
           # Replace only compile-time headers with Khronos 1.3.275 to match Ubuntu 24.04.
           tmp_vk=$(mktemp -d)
-          curl -fsSL https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v1.3.275.tar.gz \
+          curl -fsSL --retry 5 --retry-all-errors https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v1.3.275.tar.gz \
             | tar -xz -C "$tmp_vk"
-          curl -fsSL https://github.com/KhronosGroup/Vulkan-Hpp/archive/refs/tags/v1.3.275.tar.gz \
+          curl -fsSL --retry 5 --retry-all-errors https://github.com/KhronosGroup/Vulkan-Hpp/archive/refs/tags/v1.3.275.tar.gz \
             | tar -xz -C "$tmp_vk"
           cp -R "$tmp_vk"/Vulkan-Headers-1.3.275/include/vulkan /usr/include/
           cp -R "$tmp_vk"/Vulkan-Headers-1.3.275/include/vk_video /usr/include/
@@ -76,28 +76,28 @@ jobs:
 
       - name: Install release packaging tools
         run: |
-          curl -fsSL -o git-cliff.tar.gz \
+          curl -fsSL --retry 5 --retry-all-errors -o git-cliff.tar.gz \
             https://github.com/orhun/git-cliff/releases/download/v2.7.0/git-cliff-2.7.0-x86_64-unknown-linux-gnu.tar.gz
           tar -xzf git-cliff.tar.gz
           mv git-cliff-2.7.0/git-cliff /usr/local/bin/
           git-cliff --version
 
-          curl -fsSL -o nfpm.tar.gz \
+          curl -fsSL --retry 5 --retry-all-errors -o nfpm.tar.gz \
             https://github.com/goreleaser/nfpm/releases/download/v2.49.0/nfpm_2.49.0_Linux_x86_64.tar.gz
           tar -xzf nfpm.tar.gz nfpm
           mv nfpm /usr/local/bin/
           nfpm --version
 
-          curl -fsSL -o linuxdeploy-x86_64.AppImage \
+          curl -fsSL --retry 5 --retry-all-errors -o linuxdeploy-x86_64.AppImage \
             https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
           chmod +x linuxdeploy-x86_64.AppImage
 
-          curl -fsSL -o appimagetool-x86_64.AppImage \
+          curl -fsSL --retry 5 --retry-all-errors -o appimagetool-x86_64.AppImage \
             https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x appimagetool-x86_64.AppImage
 
           # Static FUSE3 runtime avoids the removed libfuse2 dependency on modern distros.
-          curl -fsSL -o runtime-x86_64 \
+          curl -fsSL --retry 5 --retry-all-errors -o runtime-x86_64 \
             https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64
 
       - name: Build release binary
@@ -281,9 +281,17 @@ jobs:
           cp target/release/sonori target/pkg-stage/sonori
           patchelf --set-rpath '/usr/lib/sonori' target/pkg-stage/sonori
 
-          cp -L /usr/local/lib/libonnxruntime.so.1 target/pkg-stage/lib/libonnxruntime.so.1
-          chmod u+w target/pkg-stage/lib/libonnxruntime.so.1
-          patchelf --set-rpath '$ORIGIN' target/pkg-stage/lib/libonnxruntime.so.1
+          # Bundle ONNX Runtime and OpenSSL 3 in /usr/lib/sonori so packages also run on OpenSSL 4 distros (Fedora 45+).
+          for lib in \
+            /usr/local/lib/libonnxruntime.so.1 \
+            /usr/lib/x86_64-linux-gnu/libssl.so.3 \
+            /usr/lib/x86_64-linux-gnu/libcrypto.so.3
+          do
+            dest="target/pkg-stage/lib/$(basename "$lib")"
+            cp -L "$lib" "$dest"
+            chmod u+w "$dest"
+            patchelf --set-rpath '$ORIGIN' "$dest"
+          done
 
           VERSION="${VERSION}" ARCH=amd64 nfpm package \
             --config packaging/nfpm.yaml \
@@ -472,8 +480,30 @@ jobs:
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             desktop-file-utils appstream
           desktop-file-validate /usr/share/applications/dev.sonori.desktop
-          appstreamcli validate --no-net /usr/share/metainfo/dev.sonori.metainfo.xml
-          appstreamcli validate --no-net squashfs-root/usr/share/metainfo/dev.sonori.metainfo.xml
+
+          # App ID "dev.sonori" stays 2 segments for portal compatibility; fail on any error or other warning.
+          validate_appstream() {
+            local out rc other_warnings
+            set +e
+            out="$(appstreamcli validate --no-net "$1" 2>&1)"
+            rc=$?
+            set -e
+            printf '%s\n' "$out"
+            if [ "$rc" -ne 0 ]; then
+              if grep -q '^E:' <<< "$out"; then
+                exit "$rc"
+              fi
+              if ! grep -q '^W:.*cid-desktopapp-is-not-rdns' <<< "$out"; then
+                exit "$rc"
+              fi
+              other_warnings="$(grep '^W:' <<< "$out" | grep -v 'cid-desktopapp-is-not-rdns' || true)"
+              if [ -n "$other_warnings" ]; then
+                exit "$rc"
+              fi
+            fi
+          }
+          validate_appstream /usr/share/metainfo/dev.sonori.metainfo.xml
+          validate_appstream squashfs-root/usr/share/metainfo/dev.sonori.metainfo.xml
 
       - name: Test the .rpm package
         if: startsWith(matrix.image, 'fedora:')
