@@ -4343,8 +4343,8 @@ dependencies = [
 
 [[package]]
 name = "speechcore"
-version = "0.4.0"
-source = "git+https://github.com/0xPD33/speechcore?tag=v0.4.0#11a3c37fab4e173a33129e88f89cdaad419a2495"
+version = "0.4.1"
+source = "git+https://github.com/0xPD33/speechcore?tag=v0.4.1#41446162e73d46e197b21723b30a45a78090dcf5"
 dependencies = [
  "anyhow",
  "chrono",

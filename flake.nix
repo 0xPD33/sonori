@@ -144,7 +144,7 @@
               lockFile = ./Cargo.lock;
               outputHashes = {
                 "dpi-0.1.2" = "sha256-7DW0eaqJ5S0ixl4aio+cAE8qnq77tT9yzbemJJOGDX0=";
-                "speechcore-0.4.0" = "sha256-L5Kok79L8UWSXQMT5XV8wT8P+OU3CF7DtGp/NCDLrSI=";
+                "speechcore-0.4.1" = "sha256-SWgl4HQI3XVFxPhQFpgMDXPBgtQhVz6fTfPM3fuHB0Y=";
               };
             };
 
