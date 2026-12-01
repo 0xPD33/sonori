@@ -71,6 +71,7 @@ ort-tensorrt = ["speechcore/ort-tensorrt"]
 [profile.release]
 lto = "thin"
 codegen-units = 1
+strip = "symbols"
 
 [package.metadata.release]
 publish = false          # Don't publish to crates.io

@@ -248,7 +248,10 @@ fn is_enhancement_gguf_available(model: &str) -> bool {
 }
 
 fn download_enhancement_gguf_blocking(model: &str) -> Result<PathBuf, EnhancementError> {
-    let runtime = tokio::runtime::Runtime::new().map_err(EnhancementError::IoError)?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(EnhancementError::IoError)?;
     runtime.block_on(download_enhancement_gguf(model))
 }
 
