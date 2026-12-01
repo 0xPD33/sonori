@@ -42,21 +42,21 @@ case $FAMILY in
     $SUDO apt-get update
     $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y \
       build-essential pkg-config cmake git curl unzip ca-certificates libclang-dev \
-      portaudio19-dev libasound2-dev libfftw3-dev libssl-dev libopenblas-dev \
+      portaudio19-dev libasound2-dev libssl-dev libopenblas-dev \
       libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev \
       libvulkan-dev spirv-headers glslc
     ;;
   fedora)
     $SUDO dnf install -y \
       gcc gcc-c++ make pkgconf-pkg-config cmake git curl tar gzip unzip clang clang-devel \
-      portaudio-devel alsa-lib-devel fftw-devel openssl-devel openblas-devel \
+      portaudio-devel alsa-lib-devel openssl-devel openblas-devel \
       libxkbcommon-devel wayland-devel libX11-devel libXcursor-devel libXi-devel libXrandr-devel \
       vulkan-loader-devel vulkan-headers spirv-headers-devel glslc
     ;;
   arch)
     $SUDO pacman -Syu --needed --noconfirm \
       base-devel pkgconf cmake git curl unzip clang \
-      portaudio alsa-lib fftw openssl openblas cblas \
+      portaudio alsa-lib openssl openblas cblas \
       libxkbcommon wayland libx11 libxcursor libxi libxrandr \
       vulkan-headers vulkan-icd-loader spirv-headers shaderc
     ;;

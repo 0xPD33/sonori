@@ -8,6 +8,11 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
+use std::time::Duration;
+
+/// Pause the silent output stream after this idle span so the audio server does
+/// not keep running callbacks indefinitely.
+const IDLE_PAUSE_AFTER: Duration = Duration::from_secs(10);
 
 pub struct SoundPlayer {
     sound_tx: mpsc::Sender<(SoundType, f32)>,
@@ -48,27 +53,67 @@ impl SoundPlayer {
         *self.volume.lock() = volume.clamp(0.0, 1.0);
     }
 
-    // ponytail: one stream stays open for the process lifetime and outputs silence when
-    // idle. Per-cue streams lost the cue when the sink (Bluetooth) had more latency than
-    // the stream lifetime, because closing an ALSA PCM discards unplayed audio.
-    // Upgrade path: pause the stream after N seconds of silence if idle CPU matters.
-    //
-    // A stream that reports an error (device unplugged, audio server restart) is
-    // rebuilt on the next cue, as is one that could not open at all.
+    // One stream stays open across cues so slow sinks (Bluetooth) do not lose
+    // playback when closing an ALSA PCM, and pauses after idle silence.
+    // A stream that reports an error is rebuilt on the next cue.
     fn run(sound_rx: mpsc::Receiver<(SoundType, f32)>) {
         let failed = Arc::new(AtomicBool::new(false));
         // Open at startup, so a slow sink is awake before the first cue.
         let mut output = Self::open_output(failed.clone())
             .map_err(|e| eprintln!("Sound playback unavailable: {}", e))
             .ok();
+        let mut paused = false;
+        let mut can_pause = true;
 
-        while let Ok((sound_type, volume)) = sound_rx.recv() {
+        loop {
+            let cue = if output.is_some() && !paused && can_pause {
+                match sound_rx.recv_timeout(IDLE_PAUSE_AFTER) {
+                    Ok(cue) => cue,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        if let Some(active) = &output {
+                            let idle = active.queue.lock().is_empty();
+                            if idle && !failed.load(Ordering::Relaxed) {
+                                if active.stream.pause().is_ok() {
+                                    paused = true;
+                                } else {
+                                    // Some ALSA plugins do not support pause; stop retrying.
+                                    can_pause = false;
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            } else {
+                match sound_rx.recv() {
+                    Ok(cue) => cue,
+                    Err(_) => break,
+                }
+            };
+
+            let (sound_type, volume) = cue;
             if failed.swap(false, Ordering::Relaxed) {
                 output = None;
+                paused = false;
+            }
+            if paused {
+                if let Some(active) = &output {
+                    if active.stream.play().is_ok() {
+                        paused = false;
+                    } else {
+                        output = None;
+                        paused = false;
+                    }
+                }
             }
             if output.is_none() {
                 match Self::open_output(failed.clone()) {
-                    Ok(opened) => output = Some(opened),
+                    Ok(opened) => {
+                        output = Some(opened);
+                        paused = false;
+                        can_pause = true;
+                    }
                     Err(e) => {
                         eprintln!("Sound playback unavailable: {}", e);
                         continue;
@@ -122,7 +167,7 @@ impl SoundPlayer {
         stream.play()?;
 
         Ok(CueOutput {
-            _stream: stream,
+            stream,
             queue,
             generator,
         })
@@ -131,7 +176,7 @@ impl SoundPlayer {
 
 /// An open output stream and the queue its callback plays from.
 struct CueOutput {
-    _stream: cpal::Stream,
+    stream: cpal::Stream,
     queue: Arc<Mutex<VecDeque<f32>>>,
     generator: SoundGenerator,
 }

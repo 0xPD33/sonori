@@ -78,7 +78,6 @@
               alsa-lib
               pipewire  # For ALSA-PipeWire plugin compatibility
               portaudio
-              fftw
               curl
               ctranslate2
               sentencepiece
@@ -199,7 +198,6 @@
               alsa-lib
               pipewire  # For ALSA-PipeWire plugin compatibility
               portaudio
-              fftw
               curl
               ctranslate2
               sentencepiece  # Overridden via overlay to use system protobuf
