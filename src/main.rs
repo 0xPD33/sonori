@@ -175,12 +175,11 @@ async fn main() -> anyhow::Result<()> {
     println!("Transcription mode: {:?}", transcription_mode);
 
     println!("Initializing models...");
-    if let Err(e) = speechcore::download::init_silero_model().await {
-        // Without the VAD model Sonori cannot start, so an offline first start
-        // falls back to the copy in the binary.
-        eprintln!("Silero VAD download failed ({e:#}); using the bundled copy.");
-        let path = speechcore::download::model_cache_dir()?.join("silero_vad.onnx");
-        std::fs::write(&path, BUNDLED_SILERO_VAD)?;
+    let silero_path = speechcore::download::model_cache_dir()?.join("silero_vad.onnx");
+    if !silero_path.metadata().is_ok_and(|meta| meta.len() > 10_000) {
+        let part_path = silero_path.with_extension("onnx.part");
+        std::fs::write(&part_path, BUNDLED_SILERO_VAD)?;
+        std::fs::rename(&part_path, &silero_path)?;
     }
     // The GUI resolves the model in the background, so the overlay shows the
     // download progress and any error. The CLI has no overlay and waits here.
@@ -221,6 +220,8 @@ async fn main() -> anyhow::Result<()> {
         Some(Arc::new(sonori::enhancement::MagicModeEnhancer::new(
             app_config.enhancement_config.clone(),
             magic_mode_enabled.clone(),
+            app_config.backend_config.gpu_enabled,
+            app_config.backend_config.threads,
         )))
     } else {
         None
@@ -582,7 +583,7 @@ async fn run_gui_mode(
         last_transcript,
         output_tx,
         magic_mode_enabled.clone(),
-        magic_mode_enhancer.is_some(),
+        magic_mode_enhancer,
         config_tx.clone(),
         backend_status.clone(),
     ));
@@ -1120,7 +1121,7 @@ async fn handle_app_commands(
     last_transcript: Arc<parking_lot::RwLock<String>>,
     output_tx: tokio::sync::mpsc::Sender<Output>,
     magic_mode_enabled: Arc<AtomicBool>,
-    magic_mode_available: bool,
+    magic_mode_enhancer: Option<Arc<sonori::enhancement::MagicModeEnhancer>>,
     config_tx: tokio::sync::watch::Sender<AppConfig>,
     status: Arc<parking_lot::RwLock<speechcore::BackendStatus>>,
 ) {
@@ -1162,15 +1163,19 @@ async fn handle_app_commands(
                 }
             }
             AppCommand::ToggleMagicMode => {
-                if !magic_mode_available {
+                let Some(enhancer) = magic_mode_enhancer.as_ref() else {
                     status
                         .write()
                         .report_error("Magic Mode is off: set enhancement_config.enabled");
                     continue;
-                }
+                };
                 let active = !magic_mode_enabled.load(Ordering::Relaxed);
                 magic_mode_enabled.store(active, Ordering::Relaxed);
                 println!("Magic Mode {}", if active { "on" } else { "off" });
+                if !active {
+                    let enhancer = Arc::clone(enhancer);
+                    tokio::task::spawn_blocking(move || enhancer.unload_if_disabled());
+                }
                 persist_config(&config_tx, &status, |config| {
                     config.enhancement_config.active = active
                 });

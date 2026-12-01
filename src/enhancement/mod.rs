@@ -1,6 +1,6 @@
 mod llama_model;
 
-pub use llama_model::LlamaCppModel;
+pub use llama_model::{LlamaCppModel, LlamaOptions};
 
 use crate::config::{EnhancementConfig, DEFAULT_ENHANCEMENT_SYSTEM_PROMPT};
 use futures_util::StreamExt;
@@ -40,16 +40,34 @@ impl From<std::io::Error> for EnhancementError {
 
 pub struct MagicModeEnhancer {
     config: EnhancementConfig,
+    gpu_enabled: bool,
+    threads: usize,
     enabled: Arc<AtomicBool>,
     model: Mutex<Option<Box<dyn EnhancementModel>>>,
 }
 
 impl MagicModeEnhancer {
-    pub fn new(config: EnhancementConfig, enabled: Arc<AtomicBool>) -> Self {
+    pub fn new(
+        config: EnhancementConfig,
+        enabled: Arc<AtomicBool>,
+        gpu_enabled: bool,
+        threads: usize,
+    ) -> Self {
         Self {
             config,
+            gpu_enabled,
+            threads,
             enabled,
             model: Mutex::new(None),
+        }
+    }
+
+    /// Drops the loaded model when Magic Mode is off, freeing its RAM and VRAM.
+    pub fn unload_if_disabled(&self) {
+        let mut model = self.model.lock();
+        if !self.enabled.load(Ordering::Relaxed) && model.is_some() {
+            *model = None;
+            println!("Unloaded Sonori Magic Mode model");
         }
     }
 
@@ -85,10 +103,14 @@ impl MagicModeEnhancer {
         }
 
         println!("Loading Sonori Magic Mode model from: {}", path.display());
-        *model = Some(Box::new(LlamaCppModel::from_file_with_options(
+        *model = Some(Box::new(LlamaCppModel::from_file_with_config(
             &path,
-            self.config.max_tokens,
-            2048,
+            LlamaOptions {
+                max_tokens: self.config.max_tokens,
+                context_size: 2048,
+                gpu_enabled: self.gpu_enabled,
+                threads: self.threads,
+            },
         )?));
         Ok(())
     }
@@ -129,17 +151,20 @@ impl MagicModeEnhancer {
     }
 }
 
-/// Words per model call. The prompt and the rewrite of about 200 words fit the
-/// 2048-token context together.
-const PART_WORDS: usize = 200;
+/// Target words per model call; fits the 2048-token context with room for output.
+const PART_WORDS: usize = 350;
+/// Hard word cap per call so unpunctuated speech cannot overflow the context.
+const MAX_PART_WORDS: usize = 450;
 
-/// Splits `text` into parts of at least `min_words` words, cut at sentence ends.
+/// Splits `text` at sentence ends after `min_words`, or at `MAX_PART_WORDS`.
 fn sentence_parts(text: &str, min_words: usize) -> Vec<String> {
     let mut parts = Vec::new();
     let mut part: Vec<&str> = Vec::new();
     for word in text.split_whitespace() {
         part.push(word);
-        if part.len() >= min_words && word.ends_with(['.', '?', '!']) {
+        if (part.len() >= min_words && word.ends_with(['.', '?', '!']))
+            || part.len() >= MAX_PART_WORDS
+        {
             parts.push(part.join(" "));
             part.clear();
         }
