@@ -132,12 +132,9 @@ jobs:
           cp -R desktop/icons/hicolor "${ARCHIVE_NAME}/share/icons/"
           cp desktop/dev.sonori.metainfo.xml "${ARCHIVE_NAME}/share/metainfo/"
 
-          # Dereference symlinks so Debian /etc/alternatives entries become real library files.
+          # Dereference symlinks so bundled libraries are real files without host symlink targets.
           for lib in \
             /usr/local/lib/libonnxruntime.so.1 \
-            /usr/lib/x86_64-linux-gnu/libopenblas.so.0 \
-            /usr/lib/x86_64-linux-gnu/libgfortran.so.5 \
-            /usr/lib/x86_64-linux-gnu/libquadmath.so.0 \
             /usr/lib/x86_64-linux-gnu/libportaudio.so.2 \
             /usr/lib/x86_64-linux-gnu/libjack.so.0 \
             /usr/lib/x86_64-linux-gnu/libssl.so.3 \
@@ -189,21 +186,20 @@ jobs:
           mkdir -p "${APPDIR}/usr/bin" "${APPDIR}/usr/lib"
           mkdir -p "${APPDIR}/usr/share/applications" "${APPDIR}/usr/share/icons" "${APPDIR}/usr/share/metainfo"
 
+          # Exclude libvulkan.so* because linuxdeploy's built-in blacklist omits it; the host must supply the Vulkan loader.
           APPIMAGE_EXTRACT_AND_RUN=1 ./linuxdeploy-x86_64.AppImage \
             --appdir "${APPDIR}" \
             --executable target/release/sonori \
             --desktop-file desktop/dev.sonori.desktop \
-            --icon-file desktop/icons/hicolor/512x512/apps/sonori.png
+            --icon-file desktop/icons/hicolor/512x512/apps/sonori.png \
+            --exclude-library='libvulkan.so*'
 
           cp -R desktop/icons/hicolor "${APPDIR}/usr/share/icons/"
           cp desktop/dev.sonori.metainfo.xml "${APPDIR}/usr/share/metainfo/"
 
-          # Explicitly bundle runtime libraries that linuxdeploy skips or copies as Debian alternatives symlinks.
+          # Explicitly bundle runtime libraries that linuxdeploy skips (libjack for PortAudio, OpenSSL 3 for Arch).
           for lib in \
             /usr/local/lib/libonnxruntime.so.1 \
-            /usr/lib/x86_64-linux-gnu/libopenblas.so.0 \
-            /usr/lib/x86_64-linux-gnu/libgfortran.so.5 \
-            /usr/lib/x86_64-linux-gnu/libquadmath.so.0 \
             /usr/lib/x86_64-linux-gnu/libportaudio.so.2 \
             /usr/lib/x86_64-linux-gnu/libjack.so.0 \
             /usr/lib/x86_64-linux-gnu/libssl.so.3 \

@@ -97,7 +97,6 @@ overrides:
       - libstdc++6
       - libxkbcommon0
       - libportaudio2
-      - "libopenblas0-pthread | libopenblas0-openmp | libopenblas0-serial | libopenblas0"
       - "libssl3t64 | libssl3"
     recommends:
       - wl-clipboard
@@ -110,7 +109,6 @@ overrides:
       - libstdc++
       - libxkbcommon
       - portaudio
-      - openblas-serial
       - openssl-libs
     recommends:
       - wl-clipboard
