@@ -16,17 +16,15 @@
     </p>
     <p>Features:</p>
     <ul>
-      <li>Local AI Processing: All transcription happens on your device - no cloud services required</li>
-      <li>Multi-Backend Support: Choose between CTranslate2, Whisper.cpp, and other local AI backends</li>
-      <li>Dual Transcription Modes: Real-time continuous transcription or manual on-demand sessions</li>
-      <li>GPU Acceleration: Accelerate transcription using Vulkan (Whisper.cpp backend)</li>
-      <li>Voice Activity Detection: Uses Silero VAD for accurate speech detection</li>
-      <li>Transparent Overlay: Non-intrusive overlay at the bottom of your screen</li>
-      <li>Audio Visualization: Visual feedback with spectrogram display</li>
+      <li>Local AI Processing: All transcription happens on your device with no cloud services</li>
+      <li>Multi-Backend Support: Parakeet TDT, Whisper.cpp, CTranslate2, Moonshine, and Nemotron</li>
+      <li>Dual Transcription Modes: Real-time continuous transcription or manual sessions with live preview</li>
+      <li>GPU Acceleration: Vulkan acceleration for Whisper.cpp and Magic Mode rewriting</li>
+      <li>Voice Activity Detection: Silero VAD v5 for speech detection and pause chunking</li>
+      <li>Cursor Mode and Overlay UI: Floating bubble near the cursor or a compact spectrogram overlay</li>
       <li>Wayland and X11 Support: Works with modern Linux desktop environments</li>
-      <li>CLI Mode: Run without GUI for headless usage</li>
-      <li>Global Shortcuts: System-wide hotkeys via XDG Desktop Portal</li>
-      <li>System Tray Integration: Quick access with window control</li>
+      <li>CLI and IPC Control: Headless CLI mode plus subcommands to toggle or control a running instance</li>
+      <li>Global Shortcuts and Tray: XDG Desktop Portal shortcuts and system tray controls</li>
     </ul>
   </description>
 
@@ -43,6 +41,11 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.13.2" date="2026-12-01">
+      <description>
+        <p>Performance and accuracy improvements across Parakeet TDT, live preview, UI rendering, and Magic Mode.</p>
+      </description>
+    </release>
     <release version="0.4.0" date="2024-01-15">
       <description>
         <p>Current release with multi-backend support and system tray integration</p>

@@ -10,7 +10,6 @@ X-GNOME-FullName=Sonori Local AI Speech Transcription
 # Command to execute (supports both GUI and CLI modes)
 # Vulkan environment variables are set by the Nix wrapper
 Exec=sonori
-TryExec=sonori
 
 # Icon - will use hicolor theme hierarchy
 Icon=sonori

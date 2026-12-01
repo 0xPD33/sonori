@@ -1,0 +1,117 @@
+name: sonori
+arch: "${ARCH}"
+platform: linux
+version: "${VERSION}"
+release: "1"
+section: sound
+priority: optional
+maintainer: "0xPD33 <0xPD33@proton.me>"
+description: |
+  Local AI-powered speech transcription for Linux.
+  Supports Parakeet TDT, Whisper.cpp, CTranslate2, Moonshine, and Nemotron
+  with Silero VAD, cursor-mode live preview, and optional Magic Mode rewriting.
+vendor: 0xPD33
+homepage: "https://github.com/0xPD33/sonori"
+license: MIT
+
+rpm:
+  summary: Local AI-powered speech transcription for Linux
+  group: Applications/Multimedia
+
+contents:
+  - src: target/pkg-stage/sonori
+    dst: /usr/bin/sonori
+    file_info:
+      mode: 0755
+  - src: target/pkg-stage/lib/libonnxruntime.so.1
+    dst: /usr/lib/sonori/libonnxruntime.so.1
+    file_info:
+      mode: 0755
+  - src: desktop/dev.sonori.desktop
+    dst: /usr/share/applications/dev.sonori.desktop
+    file_info:
+      mode: 0644
+  - src: desktop/dev.sonori.metainfo.xml
+    dst: /usr/share/metainfo/dev.sonori.metainfo.xml
+    file_info:
+      mode: 0644
+  - src: desktop/icons/hicolor/16x16/apps/sonori.png
+    dst: /usr/share/icons/hicolor/16x16/apps/sonori.png
+    file_info:
+      mode: 0644
+  - src: desktop/icons/hicolor/22x22/apps/sonori.png
+    dst: /usr/share/icons/hicolor/22x22/apps/sonori.png
+    file_info:
+      mode: 0644
+  - src: desktop/icons/hicolor/24x24/apps/sonori.png
+    dst: /usr/share/icons/hicolor/24x24/apps/sonori.png
+    file_info:
+      mode: 0644
+  - src: desktop/icons/hicolor/32x32/apps/sonori.png
+    dst: /usr/share/icons/hicolor/32x32/apps/sonori.png
+    file_info:
+      mode: 0644
+  - src: desktop/icons/hicolor/48x48/apps/sonori.png
+    dst: /usr/share/icons/hicolor/48x48/apps/sonori.png
+    file_info:
+      mode: 0644
+  - src: desktop/icons/hicolor/64x64/apps/sonori.png
+    dst: /usr/share/icons/hicolor/64x64/apps/sonori.png
+    file_info:
+      mode: 0644
+  - src: desktop/icons/hicolor/128x128/apps/sonori.png
+    dst: /usr/share/icons/hicolor/128x128/apps/sonori.png
+    file_info:
+      mode: 0644
+  - src: desktop/icons/hicolor/256x256/apps/sonori.png
+    dst: /usr/share/icons/hicolor/256x256/apps/sonori.png
+    file_info:
+      mode: 0644
+  - src: desktop/icons/hicolor/512x512/apps/sonori.png
+    dst: /usr/share/icons/hicolor/512x512/apps/sonori.png
+    file_info:
+      mode: 0644
+  - src: desktop/icons/hicolor/scalable/apps/sonori.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/sonori.svg
+    file_info:
+      mode: 0644
+  - src: README.md
+    dst: /usr/share/doc/sonori/README.md
+    file_info:
+      mode: 0644
+  - src: CONFIGURATION.md
+    dst: /usr/share/doc/sonori/CONFIGURATION.md
+    file_info:
+      mode: 0644
+  - src: LICENSE
+    dst: /usr/share/licenses/sonori/LICENSE
+    file_info:
+      mode: 0644
+
+overrides:
+  deb:
+    depends:
+      - "libasound2t64 | libasound2"
+      - libvulkan1
+      - libgomp1
+      - libstdc++6
+      - libxkbcommon0
+      - libportaudio2
+      - "libopenblas0-pthread | libopenblas0-openmp | libopenblas0-serial | libopenblas0"
+      - "libssl3t64 | libssl3"
+    recommends:
+      - wl-clipboard
+      - wtype
+  rpm:
+    depends:
+      - alsa-lib
+      - vulkan-loader
+      - libgomp
+      - libstdc++
+      - libxkbcommon
+      - portaudio
+      - openblas-serial
+      - openssl-libs
+    recommends:
+      - wl-clipboard
+      - wtype

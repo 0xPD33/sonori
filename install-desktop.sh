@@ -39,11 +39,11 @@ mkdir -p "$ICONS_DIR/hicolor/scalable/apps"
 
 # Install .desktop file
 echo "Installing desktop file..."
-install -m 644 "$DESKTOP_DIR/sonori.desktop" "$APPLICATIONS_DIR/"
+install -m 644 "$DESKTOP_DIR/dev.sonori.desktop" "$APPLICATIONS_DIR/"
 
 # Install AppStream metadata
 echo "Installing AppStream metadata..."
-install -m 644 "$DESKTOP_DIR/com.github.0xPD33.sonori.metainfo.xml" "$METAINFO_DIR/"
+install -m 644 "$DESKTOP_DIR/dev.sonori.metainfo.xml" "$METAINFO_DIR/"
 
 # Install icons
 echo "Installing icons..."
@@ -83,7 +83,7 @@ fi
 # Validate AppStream metadata (optional)
 if command -v appstreamcli &> /dev/null; then
     echo "Validating AppStream metadata..."
-    appstreamcli validate "$METAINFO_DIR/com.github.0xPD33.sonori.metainfo.xml" || true
+    appstreamcli validate "$METAINFO_DIR/dev.sonori.metainfo.xml" || true
 fi
 
 echo ""

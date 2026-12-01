@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - 'v*.*.*'
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -11,12 +12,27 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
+    # Build on Debian 12 (glibc 2.36, GCC 12) so release artifacts run on older and newer distros.
+    container: debian:bookworm
 
     steps:
+      # Install git before checkout so actions/checkout clones full tag history for git-cliff.
+      - name: Install git for checkout
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git ca-certificates
+
       - name: Checkout code
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0  # Fetch all history for git-cliff to access previous tags
+          fetch-depth: 0
+
+      - name: Install dependencies
+        run: |
+          bash scripts/install-deps.sh
+          bash scripts/install-deps.sh --env >> "$GITHUB_ENV"
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            patchelf file zsync desktop-file-utils
 
       # Pinned like ci.yml, so a release builds with the compiler that CI tested.
       - name: Setup Rust toolchain
@@ -28,197 +44,289 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cargo/registry
-          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
+          key: debian-bookworm-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Cache cargo index
         uses: actions/cache@v4
         with:
           path: ~/.cargo/git
-          key: ${{ runner.os }}-cargo-git-${{ hashFiles('**/Cargo.lock') }}
+          key: debian-bookworm-cargo-git-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Cache cargo build
         uses: actions/cache@v4
         with:
           path: target
-          key: ${{ runner.os }}-cargo-target-${{ hashFiles('**/Cargo.lock') }}
+          key: debian-bookworm-cargo-target-${{ hashFiles('**/Cargo.lock') }}
 
-      - name: Install dependencies
+      - name: Install release packaging tools
         run: |
-          scripts/install-deps.sh
-          scripts/install-deps.sh --env >> "$GITHUB_ENV"
-          sudo apt-get install -y patchelf file libfuse2
-
-      - name: Install git-cliff
-        run: |
-          wget https://github.com/orhun/git-cliff/releases/download/v2.7.0/git-cliff-2.7.0-x86_64-unknown-linux-gnu.tar.gz
-          tar -xzf git-cliff-2.7.0-x86_64-unknown-linux-gnu.tar.gz
-          sudo mv git-cliff-2.7.0/git-cliff /usr/local/bin/
+          curl -fsSL -o git-cliff.tar.gz \
+            https://github.com/orhun/git-cliff/releases/download/v2.7.0/git-cliff-2.7.0-x86_64-unknown-linux-gnu.tar.gz
+          tar -xzf git-cliff.tar.gz
+          mv git-cliff-2.7.0/git-cliff /usr/local/bin/
           git-cliff --version
 
-      - name: Download linuxdeploy for AppImage
-        run: |
-          wget https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          curl -fsSL -o nfpm.tar.gz \
+            https://github.com/goreleaser/nfpm/releases/download/v2.49.0/nfpm_2.49.0_Linux_x86_64.tar.gz
+          tar -xzf nfpm.tar.gz nfpm
+          mv nfpm /usr/local/bin/
+          nfpm --version
+
+          curl -fsSL -o linuxdeploy-x86_64.AppImage \
+            https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
           chmod +x linuxdeploy-x86_64.AppImage
 
-      - name: Build release binary
-        run: cargo build --release --verbose
+          curl -fsSL -o appimagetool-x86_64.AppImage \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool-x86_64.AppImage
 
-      - name: Extract version from tag
+          # Static FUSE3 runtime avoids the removed libfuse2 dependency on modern distros.
+          curl -fsSL -o runtime-x86_64 \
+            https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64
+
+      - name: Build release binary
+        env:
+          # Disable runner-specific CPU flags in whisper.cpp so release binaries stay portable.
+          GGML_NATIVE: "OFF"
+        run: cargo build --release --locked --verbose
+
+      - name: Extract version
         id: get_version
-        run: echo "VERSION=${GITHUB_REF#refs/tags/v}" >> $GITHUB_OUTPUT
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF#refs/tags/v}"
+          else
+            VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)"
+          fi
+          test -n "$VERSION"
+          echo "VERSION=${VERSION}" >> "$GITHUB_OUTPUT"
 
       - name: Create release tarball with bundled libraries
         run: |
           VERSION=${{ steps.get_version.outputs.VERSION }}
           ARCHIVE_NAME="sonori-${VERSION}-x86_64-linux"
 
+          rm -rf "${ARCHIVE_NAME}"
           mkdir -p "${ARCHIVE_NAME}/lib"
-
-          # Copy the binary
-          cp target/release/sonori "${ARCHIVE_NAME}/sonori.bin"
-
-          # Copy documentation
-          cp README.md LICENSE CONFIGURATION.md "${ARCHIVE_NAME}/"
-
           mkdir -p "${ARCHIVE_NAME}/share/applications" "${ARCHIVE_NAME}/share/icons" "${ARCHIVE_NAME}/share/metainfo"
+
+          cp target/release/sonori "${ARCHIVE_NAME}/sonori.bin"
+          cp README.md LICENSE CONFIGURATION.md "${ARCHIVE_NAME}/"
           cp desktop/dev.sonori.desktop "${ARCHIVE_NAME}/share/applications/"
           cp -R desktop/icons/hicolor "${ARCHIVE_NAME}/share/icons/"
           cp desktop/dev.sonori.metainfo.xml "${ARCHIVE_NAME}/share/metainfo/"
 
-          # Bundle ONNX Runtime libraries
-          cp -P /usr/local/lib/libonnxruntime.so* "${ARCHIVE_NAME}/lib/"
+          # Dereference symlinks so Debian /etc/alternatives entries become real library files.
+          for lib in \
+            /usr/local/lib/libonnxruntime.so.1 \
+            /usr/lib/x86_64-linux-gnu/libopenblas.so.0 \
+            /usr/lib/x86_64-linux-gnu/libgfortran.so.5 \
+            /usr/lib/x86_64-linux-gnu/libquadmath.so.0 \
+            /usr/lib/x86_64-linux-gnu/libportaudio.so.2 \
+            /usr/lib/x86_64-linux-gnu/libjack.so.0 \
+            /usr/lib/x86_64-linux-gnu/libssl.so.3 \
+            /usr/lib/x86_64-linux-gnu/libcrypto.so.3
+          do
+            cp -L --remove-destination "$lib" "${ARCHIVE_NAME}/lib/$(basename "$lib")"
+          done
+          if [ -e /usr/lib/x86_64-linux-gnu/libdb-5.3.so ]; then
+            cp -L --remove-destination /usr/lib/x86_64-linux-gnu/libdb-5.3.so "${ARCHIVE_NAME}/lib/libdb-5.3.so"
+          fi
 
-          # Bundle other required libraries that may not be on all systems
-          # OpenBLAS
-          cp -P /usr/lib/x86_64-linux-gnu/libopenblas.so* "${ARCHIVE_NAME}/lib/" 2>/dev/null || true
-          cp -P /usr/lib/x86_64-linux-gnu/openblas-pthread/libopenblas.so* "${ARCHIVE_NAME}/lib/" 2>/dev/null || true
+          # Use $ORIGIN RUNPATH instead of LD_LIBRARY_PATH so child processes keep host libraries.
+          patchelf --set-rpath '$ORIGIN/lib' "${ARCHIVE_NAME}/sonori.bin"
+          for lib in "${ARCHIVE_NAME}"/lib/*.so*; do
+            [ -f "$lib" ] && [ ! -L "$lib" ] || continue
+            if file -b "$lib" | grep -q ELF; then
+              chmod u+w "$lib"
+              patchelf --set-rpath '$ORIGIN' "$lib"
+            fi
+          done
 
-          # PortAudio
-          cp -P /usr/lib/x86_64-linux-gnu/libportaudio.so* "${ARCHIVE_NAME}/lib/" 2>/dev/null || true
+          LDD_OUT="$(ldd "$(pwd)/${ARCHIVE_NAME}/sonori.bin")"
+          if grep -q "not found" <<< "$LDD_OUT"; then
+            printf '%s\n' "$LDD_OUT"
+            exit 1
+          fi
 
-          # This PortAudio needs JACK, which Arch does not install by default.
-          # Current Arch ships OpenSSL 4, without libssl.so.3.
-          cp -P /usr/lib/x86_64-linux-gnu/libjack.so.0* /usr/lib/x86_64-linux-gnu/libdb-5.3.so \
-            /usr/lib/x86_64-linux-gnu/libssl.so.3 /usr/lib/x86_64-linux-gnu/libcrypto.so.3 "${ARCHIVE_NAME}/lib/"
-
-          # Create wrapper script
           printf '%s\n' \
-            '#!/bin/bash' \
-            '# Sonori wrapper script - sets up library paths for bundled dependencies' \
-            '' \
-            '# Get the directory where this script is located' \
-            'SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"' \
-            '' \
-            '# Add bundled libraries to LD_LIBRARY_PATH' \
-            'export LD_LIBRARY_PATH="${SCRIPT_DIR}/lib:${LD_LIBRARY_PATH}"' \
+            '#!/bin/sh' \
+            'set -eu' \
+            'SELF="$(readlink -f "$0")"' \
+            'SCRIPT_DIR="${SELF%/*}"' \
             'export XDG_DATA_DIRS="${SCRIPT_DIR}/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"' \
-            '' \
-            '# Execute the actual binary' \
             'exec "${SCRIPT_DIR}/sonori.bin" "$@"' \
             > "${ARCHIVE_NAME}/sonori"
-
           chmod +x "${ARCHIVE_NAME}/sonori"
 
-          # Create the tarball
           tar -czf "${ARCHIVE_NAME}.tar.gz" "${ARCHIVE_NAME}"
-          echo "ARCHIVE_NAME=${ARCHIVE_NAME}" >> $GITHUB_ENV
+          echo "ARCHIVE_NAME=${ARCHIVE_NAME}" >> "$GITHUB_ENV"
 
       - name: Create AppImage
         run: |
           VERSION=${{ steps.get_version.outputs.VERSION }}
           APPDIR="Sonori.AppDir"
+          APPIMAGE_NAME="Sonori-${VERSION}-x86_64.AppImage"
+          UPDATE_INFO="gh-releases-zsync|0xPD33|sonori|latest|Sonori-*-x86_64.AppImage.zsync"
 
-          # Create AppDir structure
-          mkdir -p "${APPDIR}/usr/bin"
-          mkdir -p "${APPDIR}/usr/lib"
-          mkdir -p "${APPDIR}/usr/share/applications"
-          mkdir -p "${APPDIR}/usr/share/icons"
-          mkdir -p "${APPDIR}/usr/share/metainfo"
+          rm -rf "${APPDIR}"
+          mkdir -p "${APPDIR}/usr/bin" "${APPDIR}/usr/lib"
+          mkdir -p "${APPDIR}/usr/share/applications" "${APPDIR}/usr/share/icons" "${APPDIR}/usr/share/metainfo"
 
-          # Copy binary
-          cp target/release/sonori "${APPDIR}/usr/bin/"
+          APPIMAGE_EXTRACT_AND_RUN=1 ./linuxdeploy-x86_64.AppImage \
+            --appdir "${APPDIR}" \
+            --executable target/release/sonori \
+            --desktop-file desktop/dev.sonori.desktop \
+            --icon-file desktop/icons/hicolor/512x512/apps/sonori.png
 
-          # Copy desktop file and icon
-          cp desktop/dev.sonori.desktop "${APPDIR}/usr/share/applications/"
-          # The AppImage spec allows one .desktop file in the AppDir root; linuxdeploy adds it under this same name.
-          cp desktop/dev.sonori.desktop "${APPDIR}/dev.sonori.desktop"
           cp -R desktop/icons/hicolor "${APPDIR}/usr/share/icons/"
-          cp desktop/icons/hicolor/512x512/apps/sonori.png "${APPDIR}/sonori.png"
           cp desktop/dev.sonori.metainfo.xml "${APPDIR}/usr/share/metainfo/"
 
-          # Bundle ONNX Runtime
-          cp -P /usr/local/lib/libonnxruntime.so* "${APPDIR}/usr/lib/"
+          # Explicitly bundle runtime libraries that linuxdeploy skips or copies as Debian alternatives symlinks.
+          for lib in \
+            /usr/local/lib/libonnxruntime.so.1 \
+            /usr/lib/x86_64-linux-gnu/libopenblas.so.0 \
+            /usr/lib/x86_64-linux-gnu/libgfortran.so.5 \
+            /usr/lib/x86_64-linux-gnu/libquadmath.so.0 \
+            /usr/lib/x86_64-linux-gnu/libportaudio.so.2 \
+            /usr/lib/x86_64-linux-gnu/libjack.so.0 \
+            /usr/lib/x86_64-linux-gnu/libssl.so.3 \
+            /usr/lib/x86_64-linux-gnu/libcrypto.so.3
+          do
+            cp -L --remove-destination "$lib" "${APPDIR}/usr/lib/$(basename "$lib")"
+          done
+          if [ -e /usr/lib/x86_64-linux-gnu/libdb-5.3.so ]; then
+            cp -L --remove-destination /usr/lib/x86_64-linux-gnu/libdb-5.3.so "${APPDIR}/usr/lib/libdb-5.3.so"
+          fi
 
-          # Bundle other libraries
-          cp -P /usr/lib/x86_64-linux-gnu/libopenblas.so* "${APPDIR}/usr/lib/" 2>/dev/null || true
-          cp -P /usr/lib/x86_64-linux-gnu/openblas-pthread/libopenblas.so* "${APPDIR}/usr/lib/" 2>/dev/null || true
-          cp -P /usr/lib/x86_64-linux-gnu/libportaudio.so* "${APPDIR}/usr/lib/" 2>/dev/null || true
-          cp -P /usr/lib/x86_64-linux-gnu/libgfortran.so* "${APPDIR}/usr/lib/" 2>/dev/null || true
-          # linuxdeploy skips JACK, but this PortAudio needs it and Arch does not install it.
-          cp -P /usr/lib/x86_64-linux-gnu/libjack.so.0* /usr/lib/x86_64-linux-gnu/libdb-5.3.so "${APPDIR}/usr/lib/"
+          # Guard against bundling core host or driver libraries from the AppImage excludelist.
+          for forbidden in \
+            'libc.so*' 'libm.so*' 'libdl.so*' 'libpthread.so*' 'librt.so*' 'ld-linux*' \
+            'libstdc++.so*' 'libgcc_s.so*' 'libasound.so*' 'libvulkan.so*' 'libwayland-*.so*' \
+            'libGL.so*' 'libEGL.so*' 'libdrm.so*' 'libX11.so*'
+          do
+            if compgen -G "${APPDIR}/usr/lib/${forbidden}" >/dev/null; then
+              echo "Forbidden host library bundled in AppDir: ${forbidden}" >&2
+              ls -la "${APPDIR}/usr/lib/" >&2
+              exit 1
+            fi
+          done
 
-          # Create AppRun script
+          patchelf --set-rpath '$ORIGIN/../lib' "${APPDIR}/usr/bin/sonori"
+          for lib in "${APPDIR}"/usr/lib/*.so*; do
+            [ -f "$lib" ] && [ ! -L "$lib" ] || continue
+            if file -b "$lib" | grep -q ELF; then
+              chmod u+w "$lib"
+              patchelf --set-rpath '$ORIGIN' "$lib"
+            fi
+          done
+
+          LDD_OUT="$(ldd "$(pwd)/${APPDIR}/usr/bin/sonori")"
+          if grep -q "not found" <<< "$LDD_OUT"; then
+            printf '%s\n' "$LDD_OUT"
+            exit 1
+          fi
+
+          # Remove the symlink that linuxdeploy creates before writing AppRun so redirection cannot overwrite usr/bin/sonori.
+          rm -f "${APPDIR}/AppRun"
           printf '%s\n' \
-            '#!/bin/bash' \
-            '# AppRun for Sonori AppImage' \
-            '' \
-            'SELF=$(readlink -f "$0")' \
-            'HERE=${SELF%/*}' \
-            '' \
-            '# Set up library path' \
-            'export LD_LIBRARY_PATH="${HERE}/usr/lib:${LD_LIBRARY_PATH}"' \
-            '' \
-            '# Set up XDG paths for desktop integration' \
-            'export XDG_DATA_DIRS="${HERE}/usr/share:${XDG_DATA_DIRS}"' \
-            '' \
-            '# Execute the application' \
+            '#!/bin/sh' \
+            'set -eu' \
+            'SELF="$(readlink -f "$0")"' \
+            'HERE="${SELF%/*}"' \
+            'export XDG_DATA_DIRS="${HERE}/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"' \
             'exec "${HERE}/usr/bin/sonori" "$@"' \
             > "${APPDIR}/AppRun"
           chmod +x "${APPDIR}/AppRun"
 
-          # Use linuxdeploy to bundle additional dependencies and create AppImage
-          # --appdir specifies the AppDir, -e specifies the executable
-          ./linuxdeploy-x86_64.AppImage \
-            --appdir "${APPDIR}" \
-            --executable target/release/sonori \
-            --desktop-file desktop/dev.sonori.desktop \
-            --icon-file desktop/icons/hicolor/512x512/apps/sonori.png \
-            --output appimage || {
-              # If linuxdeploy fails, create AppImage manually with appimagetool
-              echo "linuxdeploy failed, trying manual AppImage creation..."
-              wget -q https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage
-              chmod +x appimagetool-x86_64.AppImage
-              ARCH=x86_64 ./appimagetool-x86_64.AppImage "${APPDIR}"
-            }
+          desktop-file-validate "${APPDIR}/dev.sonori.desktop"
+          desktop_count=$(find "${APPDIR}" -maxdepth 1 -name '*.desktop' | wc -l)
+          test "$desktop_count" -eq 1
 
-          # Rename AppImage to include version
-          mv Sonori*.AppImage "Sonori-${VERSION}-x86_64.AppImage" 2>/dev/null || \
-            mv *.AppImage "Sonori-${VERSION}-x86_64.AppImage" 2>/dev/null || true
+          ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 ./appimagetool-x86_64.AppImage \
+            --runtime-file ./runtime-x86_64 \
+            -u "${UPDATE_INFO}" \
+            "${APPDIR}" \
+            "${APPIMAGE_NAME}"
 
-          echo "APPIMAGE_NAME=Sonori-${VERSION}-x86_64.AppImage" >> $GITHUB_ENV
+          chmod +x "${APPIMAGE_NAME}"
+          test -f "${APPIMAGE_NAME}"
+          test -f "${APPIMAGE_NAME}.zsync"
+          ACTUAL_UPDATE_INFO="$(./"${APPIMAGE_NAME}" --appimage-updateinformation)"
+          test "${ACTUAL_UPDATE_INFO}" = "${UPDATE_INFO}"
+
+          echo "APPIMAGE_NAME=${APPIMAGE_NAME}" >> "$GITHUB_ENV"
+
+      - name: Create native packages (.deb and .rpm)
+        run: |
+          VERSION=${{ steps.get_version.outputs.VERSION }}
+          DEB_NAME="sonori_${VERSION}_amd64.deb"
+          RPM_NAME="sonori-${VERSION}-1.x86_64.rpm"
+
+          rm -rf target/pkg-stage
+          mkdir -p target/pkg-stage/lib
+
+          cp target/release/sonori target/pkg-stage/sonori
+          patchelf --set-rpath '/usr/lib/sonori' target/pkg-stage/sonori
+
+          cp -L /usr/local/lib/libonnxruntime.so.1 target/pkg-stage/lib/libonnxruntime.so.1
+          chmod u+w target/pkg-stage/lib/libonnxruntime.so.1
+          patchelf --set-rpath '$ORIGIN' target/pkg-stage/lib/libonnxruntime.so.1
+
+          VERSION="${VERSION}" ARCH=amd64 nfpm package \
+            --config packaging/nfpm.yaml \
+            --packager deb \
+            --target "${DEB_NAME}"
+
+          VERSION="${VERSION}" ARCH=amd64 nfpm package \
+            --config packaging/nfpm.yaml \
+            --packager rpm \
+            --target "${RPM_NAME}"
+
+          echo "DEB_NAME=${DEB_NAME}" >> "$GITHUB_ENV"
+          echo "RPM_NAME=${RPM_NAME}" >> "$GITHUB_ENV"
+
+      - name: Generate checksums
+        run: |
+          sha256sum \
+            "${APPIMAGE_NAME}" \
+            "${APPIMAGE_NAME}.zsync" \
+            "${ARCHIVE_NAME}.tar.gz" \
+            "${DEB_NAME}" \
+            "${RPM_NAME}" \
+            > SHA256SUMS.txt
+          cat SHA256SUMS.txt
 
       - name: Generate release notes
         run: |
           VERSION=${{ steps.get_version.outputs.VERSION }}
           PREV_TAG=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo "")
 
-          # Generate changelog using git-cliff
           if [ -n "$PREV_TAG" ]; then
-            CHANGELOG=$(git-cliff --strip all ${PREV_TAG}..HEAD)
+            CHANGELOG=$(git-cliff --strip all "${PREV_TAG}..HEAD")
           else
             CHANGELOG=$(git-cliff --strip all HEAD)
           fi
 
-          # Build release notes
           {
             echo "## Sonori v${VERSION}"
             echo ""
             echo "### Installation"
             echo ""
-            echo "**AppImage (Recommended for most Linux users):**"
+            echo "**AppImage (universal Linux, FUSE3 runtime + zsync delta updates):**"
             echo "1. Download \`Sonori-${VERSION}-x86_64.AppImage\`"
             echo "2. Make executable: \`chmod +x Sonori-${VERSION}-x86_64.AppImage\`"
             echo "3. Run: \`./Sonori-${VERSION}-x86_64.AppImage\`"
+            echo ""
+            echo "**Debian / Ubuntu (\`.deb\`):**"
+            echo '```bash'
+            echo "sudo apt install ./sonori_${VERSION}_amd64.deb"
+            echo '```'
+            echo ""
+            echo "**Fedora / RHEL (\`.rpm\`):**"
+            echo '```bash'
+            echo "sudo dnf install ./sonori-${VERSION}-1.x86_64.rpm"
+            echo '```'
             echo ""
             echo "**NixOS:**"
             echo '```bash'
@@ -232,7 +340,10 @@ jobs:
             echo "2. Extract: \`tar -xzf sonori-${VERSION}-x86_64-linux.tar.gz\`"
             echo "3. Run: \`./sonori-${VERSION}-x86_64-linux/sonori\`"
             echo ""
-            echo "The tarball includes bundled libraries (ONNX Runtime, OpenBLAS) for broader compatibility."
+            echo "**Verify downloads:**"
+            echo '```bash'
+            echo "sha256sum --ignore-missing -c SHA256SUMS.txt"
+            echo '```'
             echo ""
             echo "See README.md for building from source."
             echo ""
@@ -249,10 +360,13 @@ jobs:
           path: |
             ${{ env.ARCHIVE_NAME }}.tar.gz
             ${{ env.APPIMAGE_NAME }}
+            ${{ env.APPIMAGE_NAME }}.zsync
+            ${{ env.DEB_NAME }}
+            ${{ env.RPM_NAME }}
+            SHA256SUMS.txt
             release-notes.md
 
-  # A release goes out only when both artifacts start on each distro. This
-  # catches libraries that the bundles miss and that the build host happened to have.
+  # A release publishes only when every artifact verifies and starts on each distro.
   smoke-test:
     name: smoke test (${{ matrix.image }})
     needs: build
@@ -262,37 +376,106 @@ jobs:
       fail-fast: false
       matrix:
         image:
-          - ubuntu:24.04
+          - debian:bookworm
           - debian:stable
+          - ubuntu:24.04
           - fedora:latest
           - archlinux:latest
     steps:
-      # Every desktop has ALSA and the Vulkan loader. The artifacts must bring the rest.
+      # Every desktop has ALSA, the Vulkan loader, and OpenMP runtime. The portable bundles must supply the rest.
       - name: Install the desktop baseline
         run: |
           . /etc/os-release
           case $ID in
-            ubuntu | debian) apt-get update && apt-get install -y libasound2t64 libvulkan1 libgomp1 ;;
-            fedora) dnf install -y alsa-lib vulkan-loader libgomp ;;
-            arch) pacman -Syu --noconfirm alsa-lib vulkan-icd-loader ;;
+            ubuntu | debian)
+              apt-get update
+              if apt-cache show libasound2t64 >/dev/null 2>&1; then
+                ALSA_PKG=libasound2t64
+              else
+                ALSA_PKG=libasound2
+              fi
+              DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+                "$ALSA_PKG" libvulkan1 libgomp1
+              ;;
+            fedora)
+              dnf install -y alsa-lib vulkan-loader libgomp
+              ;;
+            arch)
+              pacman -Syu --noconfirm alsa-lib vulkan-icd-loader
+              ;;
           esac
 
       - uses: actions/download-artifact@v4
         with:
           name: release
 
-      - name: Run the AppImage
+      - name: Verify checksums
+        run: sha256sum -c SHA256SUMS.txt
+
+      - name: Test the AppImage
         run: |
           chmod +x Sonori-*.AppImage
-          ./Sonori-*.AppImage --appimage-extract-and-run --help
+          ACTUAL_UPDATE_INFO="$(./Sonori-*.AppImage --appimage-updateinformation)"
+          test "${ACTUAL_UPDATE_INFO}" = "gh-releases-zsync|0xPD33|sonori|latest|Sonori-*-x86_64.AppImage.zsync"
+          rm -rf squashfs-root
+          ./Sonori-*.AppImage --appimage-extract >/dev/null
+          LDD_OUT="$(ldd "$(pwd)/squashfs-root/usr/bin/sonori")"
+          if grep -q "not found" <<< "$LDD_OUT"; then
+            printf '%s\n' "$LDD_OUT"
+            exit 1
+          fi
+          ./squashfs-root/AppRun --version
+          ./squashfs-root/AppRun --help >/dev/null
+          ./Sonori-*.AppImage --appimage-extract-and-run --version
 
-      - name: Run the tarball
+      - name: Test the tarball
         run: |
           tar -xzf sonori-*-x86_64-linux.tar.gz
-          ./sonori-*-x86_64-linux/sonori --help
+          LDD_OUT="$(ldd "$(pwd)"/sonori-*-x86_64-linux/sonori.bin)"
+          if grep -q "not found" <<< "$LDD_OUT"; then
+            printf '%s\n' "$LDD_OUT"
+            exit 1
+          fi
+          ./sonori-*-x86_64-linux/sonori --version
+          ./sonori-*-x86_64-linux/sonori --help >/dev/null
+
+      - name: Test the .deb package
+        if: startsWith(matrix.image, 'debian:') || startsWith(matrix.image, 'ubuntu:')
+        run: |
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ./sonori_*_amd64.deb
+          LDD_OUT="$(ldd /usr/bin/sonori)"
+          if grep -q "not found" <<< "$LDD_OUT"; then
+            printf '%s\n' "$LDD_OUT"
+            exit 1
+          fi
+          sonori --version
+          sonori --help >/dev/null
+
+      - name: Validate desktop and AppStream metadata
+        if: matrix.image == 'debian:stable' || matrix.image == 'ubuntu:24.04'
+        run: |
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            desktop-file-utils appstream
+          desktop-file-validate /usr/share/applications/dev.sonori.desktop
+          appstreamcli validate --no-net /usr/share/metainfo/dev.sonori.metainfo.xml
+          appstreamcli validate --no-net squashfs-root/usr/share/metainfo/dev.sonori.metainfo.xml
+
+      - name: Test the .rpm package
+        if: startsWith(matrix.image, 'fedora:')
+        run: |
+          # Install alongside hicolor-icon-theme to catch directory ownership conflicts.
+          dnf install -y --setopt=install_weak_deps=False hicolor-icon-theme ./sonori-*-1.x86_64.rpm
+          LDD_OUT="$(ldd /usr/bin/sonori)"
+          if grep -q "not found" <<< "$LDD_OUT"; then
+            printf '%s\n' "$LDD_OUT"
+            exit 1
+          fi
+          sonori --version
+          sonori --help >/dev/null
 
   release:
     needs: smoke-test
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
@@ -305,6 +488,10 @@ jobs:
           files: |
             sonori-*-x86_64-linux.tar.gz
             Sonori-*-x86_64.AppImage
+            Sonori-*-x86_64.AppImage.zsync
+            sonori_*_amd64.deb
+            sonori-*-1.x86_64.rpm
+            SHA256SUMS.txt
           body_path: release-notes.md
           draft: false
           prerelease: false
