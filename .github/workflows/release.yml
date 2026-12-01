@@ -312,6 +312,9 @@ jobs:
       - name: Generate release notes
         run: |
           VERSION=${{ steps.get_version.outputs.VERSION }}
+          # Inside a root container, actions/checkout writes safe.directory only to a temporary HOME; register it for git and libgit2 (git-cliff).
+          git config --system --add safe.directory "$(pwd)"
+          git config --global --add safe.directory "$(pwd)"
           PREV_TAG=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo "")
 
           if [ -n "$PREV_TAG" ]; then
