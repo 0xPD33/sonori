@@ -41,6 +41,11 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.13.3" date="2026-12-02">
+      <description>
+        <p>Hardened FUSE3 AppImage with zsync delta updates plus native .deb and .rpm packages.</p>
+      </description>
+    </release>
     <release version="0.13.2" date="2026-12-01">
       <description>
         <p>Performance and accuracy improvements across Parakeet TDT, live preview, UI rendering, and Magic Mode.</p>
