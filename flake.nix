@@ -214,8 +214,9 @@
               oniguruma # nixpkgs' cargo hook makes onig_sys (tokenizers) link the system copy
             ];
 
-            # Use system ONNX Runtime for Silero VAD
+            # Use system ONNX Runtime for Silero VAD and ONNX STT backends
             ORT_STRATEGY = "system";
+            ORT_LIB_LOCATION = "${pkgs.onnxruntime}/lib";
             ORT_PREFER_DYNAMIC_LINK = "1";
 
             LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
