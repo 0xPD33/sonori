@@ -5,7 +5,7 @@
 #   install-deps.sh --env    print KEY=VALUE build variables, for `export $(...)` or $GITHUB_ENV
 set -euo pipefail
 
-# The ort crate in Cargo.lock (2.0.0-rc.10) needs this ONNX Runtime API version.
+# The ort crate in Cargo.lock (2.0.0-rc.15, api-22) needs ONNX Runtime >= 1.22.0.
 ONNX_VERSION=1.22.0
 
 family() {
@@ -31,6 +31,7 @@ if [ "${1:-}" = --env ]; then
   echo OPENBLAS_PATH=/usr
   echo ORT_STRATEGY=system
   echo ORT_LIB_LOCATION=/usr/local/lib
+  echo ORT_PREFER_DYNAMIC_LINK=1
   exit 0
 fi
 

@@ -41,6 +41,11 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.14.1" date="2026-12-11">
+      <description>
+        <p>Fixed ONNX Runtime dynamic linking on CI/Linux builds and automatic desktop-entry registration for AppImage Global Shortcuts on Hyprland.</p>
+      </description>
+    </release>
     <release version="0.14.0" date="2026-12-11">
       <description>
         <p>Added Moonshine v2 incremental streaming, IBM Granite Speech 5.0 470M TurboCTC, per-model quantization controls with GPU gating, and vocabulary biasing for ONNX models.</p>

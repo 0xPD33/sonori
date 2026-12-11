@@ -144,7 +144,7 @@
               lockFile = ./Cargo.lock;
               outputHashes = {
                 "dpi-0.1.2" = "sha256-7DW0eaqJ5S0ixl4aio+cAE8qnq77tT9yzbemJJOGDX0=";
-                "speechcore-0.5.0" = "sha256-e7ZL2JjeA5A5lySMJ6ON4vZUg4spzwiaBlfpy/CpI+A=";
+                "speechcore-0.5.1" = "sha256-9966RQfWOmlp/kt+eQ5umb6QClgpv4N4xd29NeOUf0c=";
               };
             };
 
@@ -216,6 +216,7 @@
 
             # Use system ONNX Runtime for Silero VAD
             ORT_STRATEGY = "system";
+            ORT_PREFER_DYNAMIC_LINK = "1";
 
             LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
             BLAS_INCLUDE_DIRS = "${pkgs.openblas.dev}/include";

@@ -138,6 +138,10 @@ async fn main() -> anyhow::Result<()> {
         );
     }
 
+    // Ensure `dev.sonori.desktop` exists in a host XDG applications directory so
+    // `xdg-desktop-portal` can resolve the AppID when running from an AppImage or tarball.
+    ensure_portal_desktop_entry();
+
     // Register with the portal system for persistent permissions
     // This is critical for GlobalShortcuts and other portals to recognize the app across launches
     let app_id =
@@ -147,7 +151,10 @@ async fn main() -> anyhow::Result<()> {
         Ok(Ok(())) => {}
         Ok(Err(e)) => {
             eprintln!("Warning: Failed to register host app with portals: {}", e);
-            eprintln!("Portal permissions may not persist across restarts.");
+            eprintln!(
+                "GlobalShortcuts requires {}.desktop in ~/.local/share/applications/ (or a system XDG applications dir). You can also bind `sonori toggle` directly in your compositor config.",
+                sonori::config::APPLICATION_ID
+            );
         }
         Err(_) => {
             eprintln!("Warning: the XDG portal did not answer within 5 s; continuing without it.")
@@ -1256,5 +1263,96 @@ async fn handle_ipc_command(cmd: Command) -> anyhow::Result<()> {
             eprintln!("Error: {}", e);
             std::process::exit(1);
         }
+    }
+}
+
+/// Ensure `{APPLICATION_ID}.desktop` exists in a host XDG applications directory
+/// so `xdg-desktop-portal` can resolve Sonori's AppID when launched from an
+/// AppImage, tarball, or local build (fixes GlobalShortcuts on Hyprland).
+fn ensure_portal_desktop_entry() {
+    use std::path::PathBuf;
+
+    let desktop_name = format!("{}.desktop", sonori::config::APPLICATION_ID);
+
+    // System-installed packages (.deb, .rpm, NixOS) already ship the desktop file.
+    // Ignore transient AppImage mount paths (`/tmp/.mount_*`) that the portal daemon cannot see.
+    let data_dirs =
+        std::env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".into());
+    for dir in data_dirs.split(':').filter(|d| !d.is_empty()) {
+        if dir.starts_with("/tmp/.mount_") {
+            continue;
+        }
+        if PathBuf::from(dir)
+            .join("applications")
+            .join(&desktop_name)
+            .exists()
+        {
+            return;
+        }
+    }
+
+    let user_apps_dir = if let Some(xdg_data_home) = std::env::var_os("XDG_DATA_HOME") {
+        PathBuf::from(xdg_data_home).join("applications")
+    } else if let Some(home) = std::env::var_os("HOME") {
+        PathBuf::from(home).join(".local/share/applications")
+    } else {
+        return;
+    };
+
+    let target = user_apps_dir.join(&desktop_name);
+    let exec_path = std::env::var_os("APPIMAGE")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::current_exe().ok());
+    let Some(exec_path) = exec_path else {
+        return;
+    };
+    let exec_str = exec_path.to_string_lossy();
+
+    // Keep an existing user-local file unless it points to a moved/missing AppImage.
+    if target.exists() {
+        let stale_appimage = std::env::var_os("APPIMAGE").is_some()
+            && std::fs::read_to_string(&target)
+                .ok()
+                .and_then(|body| {
+                    body.lines()
+                        .find_map(|l| l.strip_prefix("Exec="))
+                        .map(|v| v.trim().trim_matches('"').to_string())
+                })
+                .is_some_and(|old| old != exec_str && !PathBuf::from(&old).exists());
+        if !stale_appimage {
+            return;
+        }
+    }
+
+    if let Err(e) = std::fs::create_dir_all(&user_apps_dir) {
+        eprintln!(
+            "Warning: could not create {}: {}",
+            user_apps_dir.display(),
+            e
+        );
+        return;
+    }
+
+    let escaped_exec = exec_str.replace('\\', "\\\\").replace('"', "\\\"");
+    let contents = format!(
+        "[Desktop Entry]\n\
+         Version=1.0\n\
+         Type=Application\n\
+         Name=Sonori\n\
+         GenericName=Local AI Speech Transcription\n\
+         Comment=Local AI-powered speech transcription\n\
+         Exec=\"{escaped_exec}\"\n\
+         Icon=sonori\n\
+         Terminal=false\n\
+         Categories=AudioVideo;Audio;Utility;Accessibility;\n"
+    );
+
+    if let Err(e) = std::fs::write(&target, contents) {
+        eprintln!(
+            "Warning: could not write {} for portal registration: {}",
+            target.display(),
+            e
+        );
     }
 }
