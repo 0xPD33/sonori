@@ -14,7 +14,7 @@ transcription_mode = "manual"          # "realtime" or "manual"
 # =============================================================================
 
 [backend_config]
-backend = "whisper_cpp"                # Options: whisper_cpp, ctranslate2, moonshine, parakeet, nemotron
+backend = "whisper_cpp"                # Options: whisper_cpp, ctranslate2, moonshine, parakeet, nemotron, granite
 threads = 4                            # CPU threads (default: min(num_cpus, 4))
 gpu_enabled = true                     # GPU acceleration (CUDA/Metal/Vulkan)
 quantization_level = "medium"          # Precision: high, medium, low
@@ -76,6 +76,7 @@ max_tokens = 0
 
 [moonshine_options]
 enable_cache = false
+decode_interval_ms = 500               # Minimum ms between live streaming decoder updates (Moonshine v2)
 
 [nemotron_options]
 language = "en-US"                     # Locale for lang-ID prompt, or "auto" to detect

@@ -184,10 +184,16 @@ async fn main() -> anyhow::Result<()> {
     // The GUI resolves the model in the background, so the overlay shows the
     // download progress and any error. The CLI has no overlay and waits here.
     let transcription_model_path = if args.cli {
+        let quant = speechcore::effective_quantization(
+            app_config.backend_config.backend,
+            &app_config.general_config.model,
+            app_config.backend_config.quantization_level,
+            app_config.backend_config.gpu_enabled,
+        );
         let path = speechcore::resolve_model_path(
             &app_config.general_config.model,
             app_config.backend_config.backend,
-            &app_config.backend_config.quantization_level,
+            &quant,
         )
         .await?;
         println!("Transcription model ready at: {:?}", path);

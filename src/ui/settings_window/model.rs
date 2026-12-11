@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use speechcore::{BackendType, QuantizationLevel};
+use speechcore::{BackendType, QuantOption};
 
 use crate::config::{
     AppConfig, CursorBubble, DisplayMode, OutputMode, ShortcutMode, SpectrogramSkin,
@@ -103,12 +103,13 @@ pub enum Choice {
     Precision,
 }
 
-const BACKENDS: [(BackendType, &str); 5] = [
+const BACKENDS: [(BackendType, &str); 6] = [
     (BackendType::CTranslate2, "CTranslate2"),
     (BackendType::WhisperCpp, "Whisper.cpp"),
     (BackendType::Moonshine, "Moonshine"),
     (BackendType::Parakeet, "Parakeet"),
     (BackendType::Nemotron, "Nemotron"),
+    (BackendType::Granite, "Granite"),
 ];
 const POSITIONS: [(WindowPosition, &str); 10] = [
     (WindowPosition::BottomLeft, "Bottom left"),
@@ -154,7 +155,7 @@ impl Choice {
             Choice::Vad => vec!["Very easily", "Easily", "Normal", "Only clear speech"],
             Choice::Backend => BACKENDS.iter().map(|(_, name)| *name).collect(),
             Choice::Model => models(config.backend_config.backend).to_vec(),
-            Choice::Precision => vec!["High", "Medium", "Low"],
+            Choice::Precision => quantizations(config).into_iter().map(|q| q.label).collect(),
         };
         names.into_iter().map(str::to_string).collect()
     }
@@ -216,11 +217,16 @@ impl Choice {
             Choice::Model => models(c.backend_config.backend)
                 .iter()
                 .position(|m| *m == c.general_config.model),
-            Choice::Precision => Some(match c.backend_config.quantization_level {
-                QuantizationLevel::High => 0,
-                QuantizationLevel::Medium => 1,
-                QuantizationLevel::Low => 2,
-            }),
+            Choice::Precision => {
+                let opts = quantizations(c);
+                let eff = speechcore::effective_quantization(
+                    c.backend_config.backend,
+                    &c.general_config.model,
+                    c.backend_config.quantization_level,
+                    c.backend_config.gpu_enabled,
+                );
+                opts.iter().position(|q| q.level == eff).or(Some(0))
+            }
         }
     }
 
@@ -289,20 +295,20 @@ impl Choice {
                     c.general_config.model = list[0].to_string();
                 }
                 fit_language(c);
+                fit_precision(c);
             }
             // The file on disk may name another backend than the list showed.
             Choice::Model => {
                 if let Some(model) = models(c.backend_config.backend).get(index) {
                     c.general_config.model = model.to_string();
                     fit_language(c);
+                    fit_precision(c);
                 }
             }
             Choice::Precision => {
-                c.backend_config.quantization_level = [
-                    QuantizationLevel::High,
-                    QuantizationLevel::Medium,
-                    QuantizationLevel::Low,
-                ][index]
+                if let Some(opt) = quantizations(c).get(index) {
+                    c.backend_config.quantization_level = opt.level;
+                }
             }
         }
     }
@@ -380,6 +386,9 @@ impl Flag {
             Flag::Gpu => &mut c.backend_config.gpu_enabled,
         };
         *field = value;
+        if matches!(self, Flag::Gpu) {
+            fit_precision(c);
+        }
     }
 
     /// Turning it on has side effects the user must know first: dictations on
@@ -402,6 +411,8 @@ impl Flag {
 pub enum Num {
     Volume,
     Threads,
+    BeamSize,
+    StreamIntervalMs,
     FontSize,
     Fps,
 }
@@ -412,6 +423,8 @@ impl Num {
         match self {
             Num::Volume => (0.0, 1.0, 0.05),
             Num::Threads => (1.0, 16.0, 1.0),
+            Num::BeamSize => (1.0, 8.0, 1.0),
+            Num::StreamIntervalMs => (200.0, 1500.0, 100.0),
             Num::FontSize => (6.0, 24.0, 0.5),
             Num::Fps => (15.0, 240.0, 5.0),
         }
@@ -421,6 +434,8 @@ impl Num {
         match self {
             Num::Volume => c.sound_config.volume,
             Num::Threads => c.backend_config.threads as f32,
+            Num::BeamSize => c.common_transcription_options.beam_size as f32,
+            Num::StreamIntervalMs => c.moonshine_options.decode_interval_ms as f32,
             Num::FontSize => c.ui_config.font_size,
             Num::Fps => c.display_config.target_fps as f32,
         }
@@ -430,6 +445,8 @@ impl Num {
         match self {
             Num::Volume => c.sound_config.volume = value,
             Num::Threads => c.backend_config.threads = value.round() as usize,
+            Num::BeamSize => c.common_transcription_options.beam_size = value.round() as usize,
+            Num::StreamIntervalMs => c.moonshine_options.decode_interval_ms = value.round() as u32,
             Num::FontSize => c.ui_config.font_size = value,
             Num::Fps => c.display_config.target_fps = value.round() as u32,
         }
@@ -439,7 +456,8 @@ impl Num {
         match self {
             Num::Volume => format!("{:.0}%", value * 100.0),
             Num::FontSize => format!("{value:.1}"),
-            Num::Threads | Num::Fps => format!("{value:.0}"),
+            Num::StreamIntervalMs => format!("{value:.0} ms"),
+            Num::Threads | Num::BeamSize | Num::Fps => format!("{value:.0}"),
         }
     }
 
@@ -448,6 +466,8 @@ impl Num {
         match self {
             Num::Volume => "100%",
             Num::Threads => "16",
+            Num::BeamSize => "8",
+            Num::StreamIntervalMs => "1500 ms",
             Num::FontSize => "24.0",
             Num::Fps => "240",
         }
@@ -456,7 +476,7 @@ impl Num {
     fn effect(self) -> Effect {
         match self {
             Num::Threads => Effect::Reload,
-            Num::Volume => Effect::Restart,
+            Num::Volume | Num::BeamSize | Num::StreamIntervalMs => Effect::Restart,
             Num::FontSize | Num::Fps => Effect::Now,
         }
     }
@@ -490,6 +510,7 @@ impl Change {
                 c.backend_config.backend = PRESETS[*i].backend;
                 c.general_config.model = PRESETS[*i].model.to_string();
                 fit_language(c);
+                fit_precision(c);
             }
             Change::Display(mode) => c.ui_config.display_mode = *mode,
             Change::Vocabulary(words) => {
@@ -568,6 +589,38 @@ pub fn backend_name(backend: BackendType) -> &'static str {
         .map_or("Unknown", |(_, name)| name)
 }
 
+/// Quantizations allowed for the configured model and GPU state.
+pub fn quantizations(c: &AppConfig) -> Vec<QuantOption> {
+    speechcore::available_quantizations(
+        c.backend_config.backend,
+        &c.general_config.model,
+        c.backend_config.gpu_enabled,
+    )
+}
+
+/// Labels of GPU-only quantizations hidden by the current CPU/GPU setup.
+pub fn hidden_gpu_quant_labels(c: &AppConfig) -> Vec<&'static str> {
+    let gpu_ok = c.backend_config.gpu_enabled
+        && speechcore::backend_has_gpu_support(c.backend_config.backend);
+    if gpu_ok {
+        return Vec::new();
+    }
+    speechcore::supported_quantizations(c.backend_config.backend, &c.general_config.model)
+        .iter()
+        .filter(|q| q.gpu_only)
+        .map(|q| q.label)
+        .collect()
+}
+
+fn fit_precision(c: &mut AppConfig) {
+    c.backend_config.quantization_level = speechcore::effective_quantization(
+        c.backend_config.backend,
+        &c.general_config.model,
+        c.backend_config.quantization_level,
+        c.backend_config.gpu_enabled,
+    );
+}
+
 fn models(backend: BackendType) -> &'static [&'static str] {
     match backend {
         BackendType::WhisperCpp => &[
@@ -585,9 +638,19 @@ fn models(backend: BackendType) -> &'static [&'static str] {
             "large-v3-turbo",
         ],
         BackendType::CTranslate2 => &["tiny.en", "base.en", "small.en", "medium.en", "large-v3"],
-        BackendType::Moonshine => &["tiny", "base"],
+        BackendType::Moonshine => &[
+            "streaming-small",
+            "streaming-medium",
+            "streaming-tiny",
+            "streaming-small-de",
+            "streaming-small-es",
+            "streaming-small-ja",
+            "base",
+            "tiny",
+        ],
         BackendType::Parakeet => &["parakeet-tdt-0.6b-v3", "parakeet-tdt-0.6b-v2"],
         BackendType::Nemotron => &["nemotron-3.5-asr-streaming-0.6b"],
+        BackendType::Granite => &["granite-speech-5.0-470m-turboctc"],
     }
 }
 
@@ -635,6 +698,16 @@ pub fn languages(c: &AppConfig) -> &'static [(&'static str, &'static str)] {
             ("cs", "Czech"),
             ("uk", "Ukrainian"),
             ("hu", "Hungarian"),
+        ],
+        BackendType::Granite => &[
+            ("auto", "Auto detect"),
+            ("en", "English"),
+            ("de", "German"),
+            ("fr", "French"),
+            ("es", "Spanish"),
+            ("pt", "Portuguese"),
+            ("it", "Italian"),
+            ("ja", "Japanese"),
         ],
         BackendType::Nemotron => &[
             ("auto", "Auto detect"),

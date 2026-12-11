@@ -491,6 +491,16 @@ impl From<AppConfig> for speechcore::SpeechConfig {
             common_transcription_options: speechcore::config::CommonTranscriptionOptions {
                 beam_size: config.common_transcription_options.beam_size,
                 patience: config.common_transcription_options.patience,
+                vocabulary: config
+                    .whisper_cpp_options
+                    .initial_prompt
+                    .as_deref()
+                    .unwrap_or("")
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|w| !w.is_empty())
+                    .map(str::to_string)
+                    .collect(),
             },
             ctranslate2_options: speechcore::config::CT2Options {
                 repetition_penalty: config.ctranslate2_options.repetition_penalty,
@@ -504,6 +514,7 @@ impl From<AppConfig> for speechcore::SpeechConfig {
             },
             moonshine_options: speechcore::config::MoonshineOptions {
                 enable_cache: config.moonshine_options.enable_cache,
+                decode_interval_ms: config.moonshine_options.decode_interval_ms,
             },
             parakeet_options: speechcore::config::ParakeetOptions::default(),
             // Empty, so the one language setting reaches Nemotron too.

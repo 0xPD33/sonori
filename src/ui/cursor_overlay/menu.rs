@@ -29,7 +29,14 @@ pub(crate) struct Preset {
 /// Mean English WER on the Open ASR leaderboard: Parakeet 6.05 (v2) and 6.32
 /// (v3), Whisper large-v3 turbo 7.83. Nemotron 3.5 reports 7.91 on FLEURS English
 /// and names 15 languages as ready for transcription.
-pub(crate) const PRESETS: [Preset; 5] = [
+pub(crate) const PRESETS: [Preset; 6] = [
+    Preset {
+        name: "Granite 5.0",
+        detail: "7 languages · fast on CPU",
+        backend: BackendType::Granite,
+        model: "granite-speech-5.0-470m-turboctc",
+        bars: 5,
+    },
     Preset {
         name: "Parakeet v2",
         detail: "Most accurate · English only",
@@ -45,6 +52,13 @@ pub(crate) const PRESETS: [Preset; 5] = [
         bars: 4,
     },
     Preset {
+        name: "Moonshine v2",
+        detail: "Live streaming · English",
+        backend: BackendType::Moonshine,
+        model: "streaming-small",
+        bars: 4,
+    },
+    Preset {
         name: "Nemotron 3.5",
         detail: "15 languages, Japanese included",
         backend: BackendType::Nemotron,
@@ -57,13 +71,6 @@ pub(crate) const PRESETS: [Preset; 5] = [
         backend: BackendType::WhisperCpp,
         model: "large-v3-turbo",
         bars: 3,
-    },
-    Preset {
-        name: "Moonshine base",
-        detail: "Smallest and fastest · English only",
-        backend: BackendType::Moonshine,
-        model: "base",
-        bars: 2,
     },
 ];
 

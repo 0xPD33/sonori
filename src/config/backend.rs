@@ -93,11 +93,22 @@ impl Default for WhisperCppOptions {
 }
 
 /// Moonshine-specific options
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MoonshineOptions {
     /// Whether to use cached decoder (prefill + decode steps) for faster inference
     pub enable_cache: bool,
+    /// Minimum milliseconds between decoder passes during live streaming (Moonshine v2).
+    pub decode_interval_ms: u32,
+}
+
+impl Default for MoonshineOptions {
+    fn default() -> Self {
+        Self {
+            enable_cache: false,
+            decode_interval_ms: 500,
+        }
+    }
 }
 
 /// Parakeet TDT-specific options

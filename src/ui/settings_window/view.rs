@@ -982,7 +982,56 @@ impl View {
                         c.general_config.model
                     )));
                 }
-                v.push(Item::Disclosure(vec![
+                let quants = super::model::quantizations(c);
+                let hidden_gpu = super::model::hidden_gpu_quant_labels(c);
+                let precision_row = if quants.len() > 1 {
+                    let desc = if hidden_gpu.is_empty() {
+                        "Lower precision is faster and smaller; higher precision is more exact."
+                            .to_string()
+                    } else {
+                        format!(
+                            "Lower precision is faster and smaller. {} requires GPU.",
+                            hidden_gpu.join(", ")
+                        )
+                    };
+                    Row {
+                        title: "Precision",
+                        desc,
+                        control: Control::Segmented(Choice::Precision),
+                    }
+                } else {
+                    let label = quants.first().map(|q| q.label).unwrap_or("Fixed");
+                    let desc = if hidden_gpu.is_empty() {
+                        "This model ships in a single quantization format.".to_string()
+                    } else {
+                        format!(
+                            "{} requires a GPU build and GPU enabled.",
+                            hidden_gpu.join(", ")
+                        )
+                    };
+                    Row {
+                        title: "Precision",
+                        desc,
+                        control: Control::Value(format!("{label} (fixed)"), false),
+                    }
+                };
+                let gpu_row = if speechcore::backend_has_gpu_support(c.backend_config.backend) {
+                    Row {
+                        title: "Use the GPU",
+                        desc: "Faster transcription with Vulkan, CUDA, or an ONNX GPU provider."
+                            .to_string(),
+                        control: Control::Switch(Flag::Gpu),
+                    }
+                } else {
+                    Row {
+                        title: "Use the GPU",
+                        desc:
+                            "This build runs this backend on the CPU (no GPU provider compiled in)."
+                                .to_string(),
+                        control: Control::Value("CPU only".to_string(), false),
+                    }
+                };
+                let mut rows = vec![
                     Row {
                         title: "Backend",
                         desc: "The speech engine.".to_string(),
@@ -993,22 +1042,34 @@ impl View {
                         desc: "Larger models are slower and more accurate. Names that end in .en know English only.".to_string(),
                         control: Control::Select(Choice::Model),
                     },
-                    Row {
-                        title: "Precision",
-                        desc: "Lower precision is faster and smaller; higher precision is more exact.".to_string(),
-                        control: Control::Segmented(Choice::Precision),
-                    },
-                    Row {
-                        title: "Use the GPU",
-                        desc: "Faster transcription with Vulkan, CUDA, or an ONNX GPU provider.".to_string(),
-                        control: Control::Switch(Flag::Gpu),
-                    },
+                    precision_row,
+                    gpu_row,
                     Row {
                         title: "CPU threads",
                         desc: "Threads for transcription on the CPU.".to_string(),
                         control: Control::Slider(Num::Threads),
                     },
-                ]));
+                ];
+                match c.backend_config.backend {
+                    speechcore::BackendType::WhisperCpp | speechcore::BackendType::CTranslate2 => {
+                        rows.push(Row {
+                            title: "Beam size",
+                            desc: "Higher beam size improves accuracy at the cost of speed. Applies after a restart.".to_string(),
+                            control: Control::Slider(Num::BeamSize),
+                        });
+                    }
+                    speechcore::BackendType::Moonshine
+                        if c.general_config.model.contains("streaming") =>
+                    {
+                        rows.push(Row {
+                            title: "Live update interval",
+                            desc: "Minimum time between live transcript updates while speaking. Higher saves CPU. Applies after a restart.".to_string(),
+                            control: Control::Slider(Num::StreamIntervalMs),
+                        });
+                    }
+                    _ => {}
+                }
+                v.push(Item::Disclosure(rows));
             }
             Section::Microphone => {
                 let device = c
@@ -2102,7 +2163,11 @@ fn live_text_fit(config: &AppConfig) -> String {
     }
     match config.backend_config.backend {
         BackendType::Parakeet => format!("Your setup: {model} on the GPU. This suits live words."),
+        BackendType::Granite => format!("Your setup: {model}. Fast non-autoregressive CTC."),
         BackendType::Nemotron => format!("Your setup: {model} streams its own live words."),
+        BackendType::Moonshine if model.contains("streaming") => {
+            format!("Your setup: {model} streams its own live words.")
+        }
         BackendType::Moonshine => {
             format!("Your setup: {model} on the GPU. Small and fast, but less accurate.")
         }

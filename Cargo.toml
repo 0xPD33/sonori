@@ -47,6 +47,7 @@ default = [
     "backend-moonshine",
     "backend-parakeet",
     "backend-nemotron",
+    "backend-granite",
     "backend-whisper-cpp",
 ]
 # Enable runtime CPU feature detection
@@ -57,6 +58,7 @@ backend-ctranslate2 = ["speechcore/backend-ctranslate2"]
 backend-moonshine = ["speechcore/backend-moonshine"]
 backend-parakeet = ["speechcore/backend-parakeet"]
 backend-nemotron = ["speechcore/backend-nemotron"]
+backend-granite = ["speechcore/backend-granite"]
 backend-whisper-cpp = [
     "speechcore/backend-whisper-cpp",
     "speechcore/whisper-cpp-vulkan",
@@ -79,3 +81,6 @@ push = true              # Push automatically
 sign-tag = false         # No GPG signing
 tag-message = "Release {{version}}"
 pre-release-commit-message = "chore: release sonori version {{version}}"
+
+[patch."https://github.com/0xPD33/speechcore"]
+speechcore = { path = "../speechcore" }
