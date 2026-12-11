@@ -41,6 +41,11 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.14.0" date="2026-12-11">
+      <description>
+        <p>Added Moonshine v2 incremental streaming, IBM Granite Speech 5.0 470M TurboCTC, per-model quantization controls with GPU gating, and vocabulary biasing for ONNX models.</p>
+      </description>
+    </release>
     <release version="0.13.3" date="2026-12-02">
       <description>
         <p>Hardened FUSE3 AppImage with zsync delta updates plus native .deb and .rpm packages.</p>

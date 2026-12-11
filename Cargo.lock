@@ -4393,7 +4393,7 @@ dependencies = [
 
 [[package]]
 name = "sonori"
-version = "0.13.3"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -4429,8 +4429,8 @@ dependencies = [
 
 [[package]]
 name = "speechcore"
-version = "0.4.1"
-source = "git+https://github.com/0xPD33/speechcore?rev=cbaad70#cbaad70d7d5f8c016e634ff4ea7b60ecf69e37ed"
+version = "0.5.0"
+source = "git+https://github.com/0xPD33/speechcore?tag=v0.5.0#a96dde534dc369d6eca325c554191142c6bd9c96"
 dependencies = [
  "anyhow",
  "chrono",
