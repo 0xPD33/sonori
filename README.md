@@ -28,16 +28,16 @@ Real-time or on-demand transcription, entirely on your device.
 
 ### Core
 - **Local AI Processing** - All transcription happens on your device, no cloud services required
-- **Multi-Backend Support** - Choose between CTranslate2, Whisper.cpp, Moonshine, Parakeet TDT, or Nemotron 3.5 ASR (streaming) backends
+- **Multi-Backend Support** - Choose between CTranslate2, Whisper.cpp, Moonshine, Parakeet TDT, Nemotron 3.5 ASR and Granite.
 - **Shared STT Runtime** - Speech capture, VAD, model downloads, and backend inference are provided by the reusable [`speechcore`](https://crates.io/crates/speechcore) crate ([source](https://github.com/0xPD33/speechcore)), maintained as a separate dependency and pulled in automatically when building
 - **Dual Transcription Modes** - Real-time continuous transcription or manual on-demand sessions
 - **Voice Activity Detection** - Uses Silero VAD for accurate speech detection
-- **Automatic Model Download** - Models are downloaded automatically on first run
+- **First-run setup** - Compare model speeds on a bundled recording and choose which model to download.
 
 ### Interface
 - **Cursor Mode** (default) - A small glass tile follows your pointer while you dictate, and a bubble shows the text. A bubble for a failed paste stays until you close it, and you can drag it aside
 - **Quick Menu** - Hold the hotkey (or run `sonori menu`) for language, Magic Mode, output, model, display, and your last five dictations
-- **Model Picker** - Five models, one for each need: Parakeet v2 (most accurate English), Parakeet v3 (25 languages), Nemotron 3.5, Whisper turbo (99 languages), and Moonshine base (smallest)
+- **Model Picker** - Choose from six presets including Granite 5.0, Parakeet v2 and v3, Moonshine v2, Nemotron 3.5 and Whisper turbo.
 - **Settings Window** - `sonori settings` or the tray opens every option; `sonori settings speech` opens one section
 - **Transparent Overlay** - A fixed panel at the bottom of the screen with a spectrogram and typewriter text; used in real-time mode and on X11, or set `display_mode = "Overlay"`
 - **CLI Mode** - Run without GUI using `--cli` flag for headless/terminal usage
@@ -197,6 +197,11 @@ See [desktop/README.md](desktop/README.md) for details.
 sonori
 ```
 
+On the first launch, choose **English** or **Auto detect** and select a model.
+**Test speed** downloads the selected model if needed and times a short English recording without using the microphone.
+After two tests, Sonori marks the fastest model. The test measures speed only.
+**Start Sonori** saves your selection. **Quit** leaves setup for the next launch.
+
 1. In cursor mode, a short notice says that Sonori is ready and which hotkey is bound
 2. **Manual mode** (default): Press the global hotkey (default `Super+\`) or run `sonori toggle` to start and stop a session. A glass tile follows your pointer while you talk; the text is pasted into the focused app. Long dictations are transcribed at pauses while you speak, so the text arrives soon after you stop
 3. **Quick menu:** Hold the hotkey, or run `sonori menu`
@@ -237,6 +242,7 @@ sonori cancel      # Cancel session without processing
 sonori status      # Get current status (JSON): mode, backend, hotkey
 sonori switch-mode manual|realtime
 sonori copy-last   # Copy the last transcript to the clipboard
+sonori copy-original # Copy the last transcript before Magic Mode
 sonori paste-last  # Paste the last transcript again
 sonori magic       # Turn Magic Mode on or off
 sonori language de # Set the transcription language (applies from the next recording)
@@ -256,7 +262,7 @@ binds {
 
 ## Configuration
 
-Sonori uses `config.toml` for configuration. Defaults work well for most users. New configs default to the Whisper.cpp backend; existing user configs keep their selected backend.
+Sonori uses `config.toml` for configuration. Existing configurations and CLI launches skip setup. The CLI defaults to Whisper.cpp.
 
 **Quick Setup:** Choose a preset from the [Configuration Guide](./CONFIGURATION.md):
 - **Fast & Lightweight** - Good for older computers

@@ -6,6 +6,22 @@ opens from "More settings…" in the quick menu, from the tray, and with
 shows that section if the window is open. Only one Settings window exists at
 a time.
 
+## First launch
+
+The GUI opens setup before it creates a configuration or loads a speech model.
+An existing configuration or an explicit `SONORI_CONFIG_PATH` skips setup.
+Setup and Settings share a window renderer and the model presets.
+Setup only lists models that the build supports. Auto detect hides English-only presets.
+
+The suggestion uses CPU thread count, the Vulkan adapter and the acceleration support of each backend.
+The optional speed test loads one model, warms it up and times a second pass over the same synthetic English recording.
+The test excludes downloads and model loading. It never opens the microphone.
+After two successful tests, the fastest visible result replaces the hardware suggestion.
+The user keeps control of the selection.
+
+Start Sonori saves the selection and continues on the same event loop.
+Quit leaves the configuration absent. Downloaded models stay in the cache.
+
 ## Layout
 
 The window is a frosted glass panel of 820 × 560 logical px with a corner
@@ -47,15 +63,14 @@ The window has one theme only.
 | Section | Rows | Config fields |
 |---|---|---|
 | General | Hotkey, Hotkey mode, Listening, Output, Paste shortcut, Language, Magic Mode, Sounds, Volume | hotkey state, `portal_config.shortcut_mode`, `general_config.transcription_mode`, `portal_config.output_mode`, `portal_config.paste_shortcut`, `general_config.language`, Magic Mode (runtime), `sound_config.enabled`, `sound_config.volume` |
-| Speech | Three model cards; "Advanced: backend, model, GPU" with Backend, Model, Precision, Use the GPU, CPU threads | `backend_config.backend`, `general_config.model`, `backend_config.quantization_level`, `backend_config.gpu_enabled`, `backend_config.threads` |
+| Speech | Six model cards and advanced settings for backend, model, precision, GPU and CPU threads | `backend_config.backend`, `general_config.model`, `backend_config.quantization_level`, `backend_config.gpu_enabled`, `backend_config.threads` |
 | Microphone | Microphone, Input level, Start listening | `audio_processor_config.input_device` (read-only), live level, `vad_config.sensitivity` |
 | Look | Cursor and Overlay cards; Text bubble and Words while you speak (Cursor); Theme, Sound picture, Position, Text size, Recording dot, Typewriter effect, Clear on a new recording, Frame sync, Frame-rate cap (Overlay) | `ui_config.display_mode`, `ui_config.cursor_bubble`, `ui_config.live_text`, `ui_config.*`, `display_config.*`, `manual_mode_config.clear_on_new_session` |
 | Words | Vocabulary chips, Replacements ("heard → meant") | `whisper_cpp_options.initial_prompt`, `post_process_config.replacements` |
 | Advanced | Clean-up rules, Magic Mode model, Keep a history, Save dictations for training, Config file, Tray icon, Commands | `post_process_config.*`, `enhancement_config.enabled`, `history_config.enabled`, `training_data.enabled`, `window_behavior_config.show_in_system_tray` |
 
-The model cards are the quick menu presets (`PRESETS` in
-`src/ui/cursor_overlay/menu.rs`): Parakeet v2, Parakeet v3, Nemotron 3.5,
-Whisper turbo, and Moonshine base, in rows of three.
+The model cards use the quick menu presets in `src/ui/cursor_overlay/menu.rs`.
+They include Granite 5.0, Parakeet v2 and v3, Moonshine v2, Nemotron 3.5 and Whisper turbo.
 When the configured model is not a preset, a line under the cards names it.
 
 The Select for Model lists every model of the backend. Moonshine, Parakeet v2,
@@ -67,8 +82,8 @@ language as the quick menu does (see `cursor-mode.md`).
 "Start listening" maps onto the VAD sensitivity: "Easily" is `High`, "Normal"
 is `Medium`, and "Only clear speech" is `Low`.
 
-The vocabulary is the comma-separated `initial_prompt`. Only Whisper.cpp uses
-it, so the row says so for other backends.
+Whisper.cpp and streaming Moonshine use the comma-separated vocabulary in
+`initial_prompt`. All models support replacements.
 
 speechcore cannot list microphones or switch them while it runs. The Microphone
 row therefore shows the configured device, or "System default", and tells the

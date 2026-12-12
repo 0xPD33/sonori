@@ -1727,7 +1727,7 @@ impl View {
         let desc = if cx.config.backend_config.backend == speechcore::BackendType::WhisperCpp {
             "Names and terms the model should expect. Applies after a restart."
         } else {
-            "Names and terms the model should expect. Only Whisper.cpp models use this list; Replacements work with every model."
+            "Whisper.cpp and streaming Moonshine models use these terms after a restart. Replacements work with every model."
         };
         let mut cy = self.card_heading(ui, "Vocabulary", desc, x, y, w) + px(10.0);
         let left = x + px(ROW_PAD.0);

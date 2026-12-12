@@ -43,7 +43,7 @@ Realtime mode and sessions outside Wayland always use the fixed overlay.
   "Transcribing…" ("Polishing…" while Magic Mode rewrites the text).
 - Done: the tile edge glows briefly and the tile fades. A glass bubble shows
   the delivered text: its words fade in one after another, then a dimmer note
-  says how the text was delivered (pasted, typed, copied). Then the bubble
+  shows the delivery result (pasted, paste unverified, typed, copied). Then the bubble
   shrinks and flies into the pointer position of the stop, and a small light
   burst marks the spot. `cursor_bubble` sets how long the bubble stays:
   `Brief` (1.2 s plus 30 ms per word, at most 4 s), `Long` (6 s plus 60 ms per
@@ -79,7 +79,7 @@ functions) and one batch of glyphon labels. Its rows:
   Español, and a link to Settings for more).
 - Magic Mode: a switch with a silver knob.
 - Output: Paste, Type, or Copy.
-- Model: opens a list of five models. A model switch needs a second click,
+- Model opens a list of six models. A model switch needs a second click,
   because it may download the model; the app then reloads the backend.
 - Display: Cursor or Overlay.
 - Recent: opens a list of the last five transcripts, newest first, one line
@@ -96,7 +96,8 @@ The list gives one good model for each need:
   for transcription, Japanese, Korean, Hindi and Arabic included.
 - Whisper large-v3 turbo: WER 7.83, 99 languages. It runs about 17 times
   slower than Parakeet.
-- Moonshine base: the smallest and fastest. English only.
+- Moonshine v2 streams English speech.
+- Granite 5.0 supports seven languages and runs on the CPU.
 
 A model switch keeps the language when the new model knows it. Otherwise
 Sonori picks the same language in the form that the model uses ("de" or
@@ -197,7 +198,7 @@ The transcript offer includes `x-kde-passwordManagerHint` ("secret"). Klipper
 and cliphist (through `wl-paste --watch`) then keep no history entry for it.
 Reads of the hint do not count as pastes.
 
-Sonori cannot tell in two cases, and then reports a paste:
+Sonori reports “Paste unverified” in two cases.
 
 - The compositor has no data-control protocol (GNOME). Sonori copies with
   wl-copy, as before, and does not restore.

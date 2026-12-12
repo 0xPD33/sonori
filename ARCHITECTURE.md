@@ -36,13 +36,19 @@ microphone ─▶ speechcore ─────────────────
    transcribes the audio of the current chunk again between parts and sends
    the result as interim text. In real-time mode, Silero VAD cuts the audio
    into speech segments.
-3. The backend transcribes each segment or part. speechcore cleans the text and
-   sends it on a broadcast channel.
+3. The backend transcribes each segment or part. speechcore retries a failed
+   manual chunk once. A second failure stops delivery of that session.
+   For manual sessions, speechcore applies replacements and sentence formatting
+   to the joined transcript. It sends the result on a broadcast channel.
 4. `consume_transcripts` (`src/main.rs`) shows interim text and hands final
    transcripts on. It never waits on slow work, so the broadcast channel
    cannot drop transcripts.
 5. `finalize_transcripts` runs Magic Mode, adds a space between parts of one
-   session, writes the history file, and queues the text for output.
+   session, writes the history file, and waits for space in the output queue.
+   The llama.cpp worker fits each line to the available tokens and caches the prompt prefix.
+   Sonori keeps the original until the entire rewrite passes validation.
+   Disabling Magic Mode or reaching the ten-second deadline drops the reply.
+   The worker checks for cancellation between tokens.
 6. `output_worker` delivers each transcript in order, as the output mode says.
    It records the result in the shared `Delivery` slot. When training data
    capture is on, it then saves the session audio and a manifest line.
