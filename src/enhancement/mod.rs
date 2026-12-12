@@ -2,7 +2,7 @@ mod llama_model;
 
 pub use llama_model::{LlamaCppModel, LlamaOptions};
 
-use crate::config::{EnhancementConfig, DEFAULT_ENHANCEMENT_SYSTEM_PROMPT};
+use crate::config::{AppConfig, EnhancementConfig};
 use futures_util::StreamExt;
 use parking_lot::Mutex;
 use std::fmt;
@@ -40,150 +40,211 @@ impl From<std::io::Error> for EnhancementError {
 
 pub struct MagicModeEnhancer {
     config: EnhancementConfig,
+    protected_terms: Vec<String>,
     gpu_enabled: bool,
     threads: usize,
     enabled: Arc<AtomicBool>,
     model: Mutex<Option<Box<dyn EnhancementModel>>>,
+    cancel: tokio::sync::Notify,
 }
 
 impl MagicModeEnhancer {
-    pub fn new(
-        config: EnhancementConfig,
-        enabled: Arc<AtomicBool>,
-        gpu_enabled: bool,
-        threads: usize,
-    ) -> Self {
+    pub fn new(app: &AppConfig, enabled: Arc<AtomicBool>) -> Self {
+        let vocabulary = app
+            .whisper_cpp_options
+            .initial_prompt
+            .as_deref()
+            .unwrap_or("")
+            .split(',');
+        let protected_terms = vocabulary
+            .chain(
+                app.post_process_config
+                    .replacements
+                    .values()
+                    .map(String::as_str),
+            )
+            .map(str::trim)
+            .filter(|term| !term.is_empty())
+            .map(str::to_owned)
+            .collect();
         Self {
-            config,
-            gpu_enabled,
-            threads,
+            config: app.enhancement_config.clone(),
+            protected_terms,
+            gpu_enabled: app.backend_config.gpu_enabled,
+            threads: app.backend_config.threads,
             enabled,
             model: Mutex::new(None),
+            cancel: tokio::sync::Notify::new(),
         }
     }
 
-    /// Drops the loaded model when Magic Mode is off, freeing its RAM and VRAM.
-    pub fn unload_if_disabled(&self) {
-        let mut model = self.model.lock();
-        if !self.enabled.load(Ordering::Relaxed) && model.is_some() {
-            *model = None;
-            println!("Unloaded Sonori Magic Mode model");
+    /// Readiness is distinct from the user's toggle while the model loads.
+    pub fn state(&self) -> &'static str {
+        if self.config.model().is_none() {
+            "not configured"
+        } else if !self.enabled.load(Ordering::Acquire) {
+            "off"
+        } else if self.model.try_lock().is_some_and(|slot| slot.is_some()) {
+            "ready"
+        } else {
+            "loading"
         }
     }
 
-    fn model_path(&self) -> Result<Option<PathBuf>, EnhancementError> {
-        let Some(model) = self.config.model.as_deref() else {
-            eprintln!("Magic Mode enabled but no enhancement model is configured");
-            return Ok(None);
+    /// Called off the delivery queue. A disabled session cancels pending replies.
+    pub fn refresh(&self) -> Result<(), EnhancementError> {
+        if !self.enabled.load(Ordering::Acquire) {
+            self.cancel.notify_waiters();
+        }
+        let mut slot = self.model.lock();
+        if !self.enabled.load(Ordering::Acquire) {
+            *slot = None;
+        } else if slot.is_none() {
+            let model = self.load()?;
+            if self.enabled.load(Ordering::Acquire) {
+                *slot = Some(model);
+            }
+        }
+        Ok(())
+    }
+
+    fn load(&self) -> Result<Box<dyn EnhancementModel>, EnhancementError> {
+        let model = self.config.model().ok_or_else(|| {
+            EnhancementError::ModelNotAvailable(
+                "Set enhancement_config.model in config.toml".into(),
+            )
+        })?;
+        let path = if Path::new(model).is_absolute() {
+            PathBuf::from(model)
+        } else {
+            download_enhancement_gguf_blocking(model)?
         };
-
-        if is_enhancement_gguf_available(model) {
-            return get_enhancement_gguf_path(model).map(Some);
-        }
-
-        eprintln!("Enhancement model not found, attempting download: {model}");
-        download_enhancement_gguf_blocking(model).map(Some)
-    }
-
-    fn load_model_if_needed(&self) -> Result<(), EnhancementError> {
-        let mut model = self.model.lock();
-        if model.is_some() {
-            return Ok(());
-        }
-
-        let Some(path) = self.model_path()? else {
-            return Ok(());
-        };
-
         if !is_model_available(&path) {
             return Err(EnhancementError::ModelNotAvailable(format!(
-                "GGUF model not found: {}",
+                "Missing GGUF file {}",
                 path.display()
             )));
         }
-
-        println!("Loading Sonori Magic Mode model from: {}", path.display());
-        *model = Some(Box::new(LlamaCppModel::from_file_with_config(
+        Ok(Box::new(LlamaCppModel::from_file_with_config(
             &path,
             LlamaOptions {
                 max_tokens: self.config.max_tokens,
-                context_size: 2048,
                 gpu_enabled: self.gpu_enabled,
                 threads: self.threads,
+                ..LlamaOptions::default()
             },
-        )?));
+        )?))
+    }
+
+    /// Keep the caller's original until the entire rewrite passes validation.
+    pub async fn enhance(&self, text: &mut String) -> anyhow::Result<()> {
+        let cancelled = self.cancel.notified();
+        if !self.enabled.load(Ordering::Acquire) || text.trim().is_empty() {
+            return Ok(());
+        }
+        let reply = {
+            let Some(slot) = self.model.try_lock() else {
+                anyhow::bail!("Model is loading");
+            };
+            let model = slot
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("Model is not ready"))?;
+            model.submit(text, self.config.system_prompt.as_deref())?
+        };
+        // Dropping the receiver tells the worker to stop at the next token.
+        let result = tokio::select! {
+            biased;
+            _ = cancelled => return Ok(()),
+            _ = tokio::time::sleep(std::time::Duration::from_secs(10)) => anyhow::bail!("Rewrite timed out"),
+            result = reply => result.map_err(|_| anyhow::anyhow!("Worker stopped"))??,
+        };
+        if !self.enabled.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        validate_rewrite(text, &result, &self.protected_terms)?;
+        *text = result;
         Ok(())
     }
 }
 
-impl MagicModeEnhancer {
-    pub fn enhance(&self, transcription: &str) -> anyhow::Result<String> {
-        if !self.enabled.load(Ordering::Relaxed) || transcription.trim().is_empty() {
-            return Ok(transcription.to_string());
-        }
+fn validate_rewrite(input: &str, output: &str, protected_terms: &[String]) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !output.contains("<|")
+            && !output.contains("<think>")
+            && !output.contains("\"tool_calls\"")
+            && !output.contains("<tool_call>"),
+        "Unexpected model markup"
+    );
+    let words = input.split_whitespace().count();
+    let rewritten = output.split_whitespace().count();
+    anyhow::ensure!(
+        rewritten > 0 && rewritten <= words * 2 + 4 && rewritten * 2 >= words,
+        "Unexpected rewrite length"
+    );
 
-        self.load_model_if_needed()?;
-
-        let model = self.model.lock();
-        let Some(model) = model.as_ref() else {
-            return Ok(transcription.to_string());
-        };
-
-        let system_prompt = self
-            .config
-            .system_prompt
-            .as_deref()
-            .or(Some(DEFAULT_ENHANCEMENT_SYSTEM_PROMPT));
-
-        // A part that fails keeps its raw text, so no part of the transcript is lost.
-        let parts: Vec<String> = sentence_parts(transcription, PART_WORDS)
-            .into_iter()
-            .map(|part| match model.enhance(&part, system_prompt) {
-                Ok(enhanced) if !enhanced.trim().is_empty() => enhanced,
-                Ok(_) => part,
-                Err(e) => {
-                    eprintln!("Magic Mode enhancement failed: {e}");
-                    part
-                }
+    let protected = |text: &str| {
+        text.split_whitespace()
+            .map(|w| {
+                w.trim_start_matches(['"', '“', '('])
+                    .trim_end_matches(['"', '”', ')', ',', '.', '!', '?', ';', ':'])
             })
-            .collect();
-        Ok(parts.join(" "))
-    }
-}
-
-/// Target words per model call; fits the 2048-token context with room for output.
-const PART_WORDS: usize = 350;
-/// Hard word cap per call so unpunctuated speech cannot overflow the context.
-const MAX_PART_WORDS: usize = 450;
-
-/// Splits `text` at sentence ends after `min_words`, or at `MAX_PART_WORDS`.
-fn sentence_parts(text: &str, min_words: usize) -> Vec<String> {
-    let mut parts = Vec::new();
-    let mut part: Vec<&str> = Vec::new();
-    for word in text.split_whitespace() {
-        part.push(word);
-        if (part.len() >= min_words && word.ends_with(['.', '?', '!']))
-            || part.len() >= MAX_PART_WORDS
-        {
-            parts.push(part.join(" "));
-            part.clear();
+            .filter(|w| {
+                w.contains(char::is_numeric)
+                    || w.contains(['/', '\\', '_', '@'])
+                    || w.contains("::")
+                    || w.starts_with("--")
+                    || w.contains('.')
+            })
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    anyhow::ensure!(
+        protected(input) == protected(output),
+        "Number or identifier changed"
+    );
+    let negations = |text: &str| {
+        text.split_whitespace()
+            .filter(|w| {
+                let word = w.trim_matches(|c: char| !c.is_alphabetic()).to_lowercase();
+                matches!(
+                    word.as_str(),
+                    "no" | "not" | "never" | "without" | "neither" | "nor"
+                ) || word.ends_with("n't")
+                    || word.ends_with("n’t")
+            })
+            .count()
+    };
+    anyhow::ensure!(negations(input) == negations(output), "Negation changed");
+    for term in protected_terms {
+        if input.contains(term) {
+            anyhow::ensure!(
+                input.matches(term).count() == output.matches(term).count(),
+                "Dictionary term changed"
+            );
         }
     }
-    if !part.is_empty() {
-        parts.push(part.join(" "));
-    }
-    parts
+    Ok(())
 }
 
-/// Trait for text enhancement models
-/// Implement this trait to add support for new LLM backends
+/// Dropping the reply cancels the rewrite.
+pub type RewriteReply = tokio::sync::oneshot::Receiver<Result<String, EnhancementError>>;
+
 pub trait EnhancementModel: Send + Sync {
+    fn submit(
+        &self,
+        transcription: &str,
+        system_prompt: Option<&str>,
+    ) -> Result<RewriteReply, EnhancementError>;
+
     /// Enhance a transcription, optionally with a custom system prompt
     fn enhance(
         &self,
         transcription: &str,
         system_prompt: Option<&str>,
-    ) -> Result<String, EnhancementError>;
+    ) -> Result<String, EnhancementError> {
+        pollster::block_on(self.submit(transcription, system_prompt)?)
+            .map_err(|_| EnhancementError::InferenceError("Worker dropped reply".into()))?
+    }
 
     /// Get the model's name/identifier
     fn name(&self) -> &str;
@@ -199,21 +260,6 @@ pub fn load_model(
     model_path: impl AsRef<Path>,
 ) -> Result<Box<dyn EnhancementModel>, EnhancementError> {
     Ok(Box::new(LlamaCppModel::from_file(model_path)?))
-}
-
-// Implement the trait for LlamaCppModel
-impl EnhancementModel for LlamaCppModel {
-    fn enhance(
-        &self,
-        transcription: &str,
-        system_prompt: Option<&str>,
-    ) -> Result<String, EnhancementError> {
-        self.enhance(transcription, system_prompt)
-    }
-
-    fn name(&self) -> &str {
-        "LlamaCpp"
-    }
 }
 
 fn enhancement_model_dir() -> Result<PathBuf, EnhancementError> {
@@ -238,15 +284,6 @@ fn enhancement_model_dir() -> Result<PathBuf, EnhancementError> {
     Ok(model_dir)
 }
 
-fn get_enhancement_gguf_path(model: &str) -> Result<PathBuf, EnhancementError> {
-    let filename = model.split('/').next_back().unwrap_or(model);
-    Ok(enhancement_model_dir()?.join(filename))
-}
-
-fn is_enhancement_gguf_available(model: &str) -> bool {
-    get_enhancement_gguf_path(model).is_ok_and(|path| path.exists())
-}
-
 fn download_enhancement_gguf_blocking(model: &str) -> Result<PathBuf, EnhancementError> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -256,19 +293,35 @@ fn download_enhancement_gguf_blocking(model: &str) -> Result<PathBuf, Enhancemen
 }
 
 async fn download_enhancement_gguf(model: &str) -> Result<PathBuf, EnhancementError> {
-    let parts: Vec<&str> = model.splitn(3, '/').collect();
-    if parts.len() < 3 {
+    // Legacy caches used just the filename. Keep explicit local filenames usable.
+    let dir = enhancement_model_dir()?;
+    let parts: Vec<_> = model.split('/').collect();
+    if !model.ends_with(".gguf")
+        || parts
+            .iter()
+            .any(|p| p.is_empty() || matches!(*p, "." | ".."))
+    {
         return Err(EnhancementError::ModelNotAvailable(
-            "Invalid model format. Expected owner/repo/filename.gguf".to_string(),
+            "Expected owner/repo/filename.gguf or a local GGUF path".into(),
         ));
     }
-
-    let repo = format!("{}/{}", parts[0], parts[1]);
-    let filename = parts[2];
-    let output_path = enhancement_model_dir()?.join(filename);
-    if output_path.exists() {
+    let output_path = dir.join(model);
+    if output_path.is_file() || parts.len() == 1 {
         return Ok(output_path);
     }
+    if parts.len() < 3 {
+        return Err(EnhancementError::ModelNotAvailable(
+            "Expected owner/repo/filename.gguf".into(),
+        ));
+    }
+    // Earlier releases cached downloads by filename alone.
+    let legacy = dir.join(parts.last().expect("nonempty model path"));
+    if legacy.is_file() {
+        return Ok(legacy);
+    }
+    let repo = format!("{}/{}", parts[0], parts[1]);
+    let filename = parts[2..].join("/");
+    tokio::fs::create_dir_all(output_path.parent().expect("model is inside cache")).await?;
 
     let url = format!("https://huggingface.co/{repo}/resolve/main/{filename}");
     println!("Downloading Sonori Magic Mode model from: {url}");

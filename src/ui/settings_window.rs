@@ -468,10 +468,15 @@ impl SettingsWindow {
             Action::StartDrag => self.start_drag(),
             Action::Save(change) => self.save(change),
             Action::ToggleMagic => {
-                let _ = self.handles.app_tx.send(AppCommand::ToggleMagicMode);
-                if !self.app_config.enhancement_config.enabled {
+                let magic = &self.app_config.enhancement_config;
+                if !magic.active && magic.model().is_none() {
+                    self.view
+                        .toast("Set enhancement_config.model in config.toml and restart");
+                } else if !magic.active && !magic.enabled {
                     self.view
                         .toast("Turn on Magic Mode model in Advanced, then restart");
+                } else {
+                    let _ = self.handles.app_tx.send(AppCommand::ToggleMagicMode);
                 }
             }
             Action::OpenConfig => {

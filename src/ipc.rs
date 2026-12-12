@@ -25,6 +25,7 @@ use speechcore::{BackendStatus, BackendStatusState, ManualSessionCommand, Transc
 #[derive(Debug, Clone)]
 pub enum AppCommand {
     CopyLast,
+    CopyOriginal,
     PasteLast,
     /// Deliver this text with the configured output mode, as a dictation would.
     Deliver(String),
@@ -47,17 +48,22 @@ pub enum IpcCommand {
     /// Get current status
     Status,
     /// Switch transcription mode
-    SwitchMode { mode: String },
+    SwitchMode {
+        mode: String,
+    },
     /// Shut the instance down (sent by a newer launch that replaces it)
     Quit,
     /// Copy the last transcript to the clipboard
     CopyLast,
+    CopyOriginal,
     /// Paste the last transcript again
     PasteLast,
     /// Turn Magic Mode on or off
     ToggleMagic,
     /// Set the transcription language (e.g. "en", "de")
-    Language { code: String },
+    Language {
+        code: String,
+    },
     /// Open or close the cursor-mode menu
     Menu,
     /// Open the Settings window, on a section if one is named
@@ -95,6 +101,8 @@ pub struct IpcResponse {
 /// Current status of the running instance
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IpcStatus {
+    #[serde(default)]
+    pub magic_mode: String,
     pub mode: String,
     pub recording: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -164,6 +172,7 @@ fn pid_path() -> PathBuf {
 
 /// IPC server that listens for commands from CLI clients
 pub struct IpcServer {
+    magic_mode: Option<Arc<crate::enhancement::MagicModeEnhancer>>,
     socket_path: PathBuf,
     manual_session_tx: mpsc::Sender<ManualSessionCommand>,
     app_tx: mpsc::UnboundedSender<AppCommand>,
@@ -178,6 +187,7 @@ pub struct IpcServer {
 
 impl IpcServer {
     pub fn new(
+        magic_mode: Option<Arc<crate::enhancement::MagicModeEnhancer>>,
         manual_session_tx: mpsc::Sender<ManualSessionCommand>,
         app_tx: mpsc::UnboundedSender<AppCommand>,
         transcription_mode: Arc<AtomicU8>,
@@ -188,6 +198,7 @@ impl IpcServer {
         menu: SharedMenuControl,
     ) -> Self {
         Self {
+            magic_mode,
             socket_path: get_socket_path(),
             manual_session_tx,
             app_tx,
@@ -361,12 +372,21 @@ impl IpcServer {
                 IpcResponse::success("Quitting")
             }
             IpcCommand::CopyLast => self.send_app(AppCommand::CopyLast, "Copying last transcript"),
+            IpcCommand::CopyOriginal => {
+                self.send_app(AppCommand::CopyOriginal, "Copying original transcript")
+            }
             IpcCommand::PasteLast => {
                 self.send_app(AppCommand::PasteLast, "Pasting last transcript")
             }
-            IpcCommand::ToggleMagic => {
-                self.send_app(AppCommand::ToggleMagicMode, "Magic Mode toggled")
-            }
+            IpcCommand::ToggleMagic => match self.magic_mode.as_ref().map(|m| m.state()) {
+                None => IpcResponse::error("Enable Magic Mode in Advanced and restart"),
+                Some("not configured") => {
+                    IpcResponse::error("Set enhancement_config.model in config.toml and restart")
+                }
+                Some(_) => {
+                    self.send_app(AppCommand::ToggleMagicMode, "Magic Mode toggle requested")
+                }
+            },
             IpcCommand::Language { code } => {
                 let message = format!("Language set to {code}");
                 self.send_app(AppCommand::SetLanguage(code), message)
@@ -487,6 +507,11 @@ impl IpcServer {
         };
 
         let status = IpcStatus {
+            magic_mode: self
+                .magic_mode
+                .as_ref()
+                .map_or("disabled", |m| m.state())
+                .into(),
             mode: match mode {
                 TranscriptionMode::Manual => "manual".to_string(),
                 TranscriptionMode::RealTime => "realtime".to_string(),

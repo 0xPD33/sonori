@@ -1193,7 +1193,11 @@ impl View {
                 v.push(Item::Group("Magic Mode"));
                 v.push(row(
                     "Magic Mode model",
-                    "Loads a local language model at start, so Magic Mode can run. Applies after a restart.",
+                    if c.enhancement_config.model().is_none() {
+                        "Set enhancement_config.model to a GGUF path in the config file, then restart."
+                    } else {
+                        "Allow Magic Mode after restart. Sonori loads the model when you turn Magic Mode on."
+                    },
                     Control::Switch(Flag::MagicModel),
                 ));
                 v.push(Item::Group("Files"));

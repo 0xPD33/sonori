@@ -54,6 +54,8 @@ enum Command {
     },
     /// Copy the last transcript to the clipboard
     CopyLast,
+    /// Copy the most recent transcript before Magic Mode
+    CopyOriginal,
     /// Paste the last transcript again
     PasteLast,
     /// Turn Magic Mode on or off
@@ -242,10 +244,8 @@ async fn main() -> anyhow::Result<()> {
     ));
     let magic_mode_enhancer = if app_config.enhancement_config.enabled {
         Some(Arc::new(sonori::enhancement::MagicModeEnhancer::new(
-            app_config.enhancement_config.clone(),
+            &app_config,
             magic_mode_enabled.clone(),
-            app_config.backend_config.gpu_enabled,
-            app_config.backend_config.threads,
         )))
     } else {
         None
@@ -566,7 +566,12 @@ async fn run_gui_mode(
     let transcript_rx = transcriber.get_transcript_rx();
     let audio_visualization_data = transcriber.get_audio_visualization_data();
     let backend_status = transcriber.get_backend_status();
-    let last_transcript = Arc::new(parking_lot::RwLock::new(String::new()));
+    if let Some(enhancer) = &magic_mode_enhancer {
+        if magic_mode_enabled.load(Ordering::Acquire) {
+            refresh_magic_mode(enhancer, &magic_mode_enabled, &backend_status);
+        }
+    }
+    let last_transcript = Arc::new(parking_lot::RwLock::new(LastTranscript::default()));
 
     // Settings changes reach the pipeline through this channel, so they apply
     // without a restart.
@@ -590,6 +595,7 @@ async fn run_gui_mode(
         transcript_history,
         audio_visualization_data.clone(),
         last_transcript.clone(),
+        backend_status.clone(),
         config_rx.clone(),
         output_tx.clone(),
     ));
@@ -607,7 +613,7 @@ async fn run_gui_mode(
         last_transcript,
         output_tx,
         magic_mode_enabled.clone(),
-        magic_mode_enhancer,
+        magic_mode_enhancer.clone(),
         config_tx.clone(),
         backend_status.clone(),
     ));
@@ -716,6 +722,7 @@ async fn run_gui_mode(
     // IPC server: enable external control via CLI (for niri/sway keybindings)
     {
         let ipc_server = ipc::IpcServer::new(
+            magic_mode_enhancer,
             manual_session_sender.clone(),
             app_tx.clone(),
             transcription_mode_ref.clone(),
@@ -817,13 +824,20 @@ struct FinalTranscript {
     record: Option<Arc<speechcore::SessionRecord>>,
 }
 
+#[derive(Default)]
+struct LastTranscript {
+    original: String,
+    enhanced: Option<String>,
+}
+
 /// Runs Magic Mode, then commits each final transcript in arrival order.
 async fn finalize_transcripts(
     mut final_rx: tokio::sync::mpsc::UnboundedReceiver<FinalTranscript>,
     magic_mode_enhancer: Option<Arc<sonori::enhancement::MagicModeEnhancer>>,
     transcript_history: Arc<parking_lot::RwLock<String>>,
     audio_visualization_data: Arc<parking_lot::RwLock<speechcore::AudioVisualizationData>>,
-    last_transcript: Arc<parking_lot::RwLock<String>>,
+    last_transcript: Arc<parking_lot::RwLock<LastTranscript>>,
+    status: Arc<parking_lot::RwLock<speechcore::BackendStatus>>,
     config_rx: tokio::sync::watch::Receiver<AppConfig>,
     output_tx: tokio::sync::mpsc::Sender<Output>,
 ) {
@@ -840,17 +854,11 @@ async fn finalize_transcripts(
     {
         let processed = transcription.clone();
         if let Some(enhancer) = &magic_mode_enhancer {
-            let raw_transcription = transcription.clone();
-            let enhancer = Arc::clone(enhancer);
-            match tokio::task::spawn_blocking(move || enhancer.enhance(&raw_transcription)).await {
-                Ok(Ok(enhanced)) => {
-                    let enhanced = enhanced.trim();
-                    if !enhanced.is_empty() {
-                        transcription = enhanced.to_string();
-                    }
-                }
-                Ok(Err(e)) => eprintln!("Magic Mode enhancement failed: {e}"),
-                Err(e) => eprintln!("Magic Mode enhancement worker failed: {e}"),
+            if let Err(error) = enhancer.enhance(&mut transcription).await {
+                eprintln!("Magic Mode kept original: {error}");
+                status
+                    .write()
+                    .report_error(format!("Magic Mode kept original: {error}"));
             }
         }
 
@@ -864,7 +872,10 @@ async fn finalize_transcripts(
             history.clone()
         };
         audio_visualization_data.write().transcript = updated_transcript;
-        *last_transcript.write() = transcription.clone();
+        *last_transcript.write() = LastTranscript {
+            original: processed.clone(),
+            enhanced: (transcription != processed).then(|| transcription.clone()),
+        };
 
         let (history_enabled, history_path, output_mode, capture) = {
             let config = config_rx.borrow();
@@ -1140,9 +1151,28 @@ async fn copy_to_clipboard(text: String) -> Result<(), String> {
         .unwrap_or_else(|e| Err(e.to_string()))
 }
 
+fn refresh_magic_mode(
+    enhancer: &Arc<sonori::enhancement::MagicModeEnhancer>,
+    active: &Arc<AtomicBool>,
+    status: &Arc<parking_lot::RwLock<speechcore::BackendStatus>>,
+) {
+    let enhancer = enhancer.clone();
+    let active = active.clone();
+    let status = status.clone();
+    tokio::task::spawn_blocking(move || {
+        if let Err(error) = enhancer.refresh() {
+            active.store(false, Ordering::Release);
+            eprintln!("Magic Mode unavailable: {error}");
+            status
+                .write()
+                .report_error(format!("Magic Mode unavailable: {error}"));
+        }
+    });
+}
+
 async fn handle_app_commands(
     mut app_rx: tokio::sync::mpsc::UnboundedReceiver<AppCommand>,
-    last_transcript: Arc<parking_lot::RwLock<String>>,
+    last_transcript: Arc<parking_lot::RwLock<LastTranscript>>,
     output_tx: tokio::sync::mpsc::Sender<Output>,
     magic_mode_enabled: Arc<AtomicBool>,
     magic_mode_enhancer: Option<Arc<sonori::enhancement::MagicModeEnhancer>>,
@@ -1151,13 +1181,20 @@ async fn handle_app_commands(
 ) {
     while let Some(command) = app_rx.recv().await {
         match command {
-            AppCommand::CopyLast | AppCommand::PasteLast => {
-                let text = last_transcript.read().clone();
+            AppCommand::CopyLast | AppCommand::CopyOriginal | AppCommand::PasteLast => {
+                let text = {
+                    let last = last_transcript.read();
+                    if matches!(command, AppCommand::CopyOriginal) {
+                        last.original.clone()
+                    } else {
+                        last.enhanced.as_ref().unwrap_or(&last.original).clone()
+                    }
+                };
                 if text.is_empty() {
                     status.write().report_error("No transcript yet");
                     continue;
                 }
-                let mode = if matches!(command, AppCommand::CopyLast) {
+                let mode = if matches!(command, AppCommand::CopyLast | AppCommand::CopyOriginal) {
                     OutputMode::Clipboard
                 } else {
                     OutputMode::Paste
@@ -1194,12 +1231,15 @@ async fn handle_app_commands(
                     continue;
                 };
                 let active = !magic_mode_enabled.load(Ordering::Relaxed);
-                magic_mode_enabled.store(active, Ordering::Relaxed);
-                println!("Magic Mode {}", if active { "on" } else { "off" });
-                if !active {
-                    let enhancer = Arc::clone(enhancer);
-                    tokio::task::spawn_blocking(move || enhancer.unload_if_disabled());
+                if active && config_tx.borrow().enhancement_config.model().is_none() {
+                    status
+                        .write()
+                        .report_error("Set enhancement_config.model in config.toml and restart");
+                    continue;
                 }
+                magic_mode_enabled.store(active, Ordering::Release);
+                println!("Magic Mode {}", if active { "on" } else { "off" });
+                refresh_magic_mode(enhancer, &magic_mode_enabled, &status);
                 persist_config(&config_tx, &status, |config| {
                     config.enhancement_config.active = active
                 });
@@ -1246,6 +1286,7 @@ async fn handle_ipc_command(cmd: Command) -> anyhow::Result<()> {
         Command::Status => IpcCommand::Status,
         Command::SwitchMode { mode } => IpcCommand::SwitchMode { mode },
         Command::CopyLast => IpcCommand::CopyLast,
+        Command::CopyOriginal => IpcCommand::CopyOriginal,
         Command::PasteLast => IpcCommand::PasteLast,
         Command::Magic => IpcCommand::ToggleMagic,
         Command::Language { code } => IpcCommand::Language { code },

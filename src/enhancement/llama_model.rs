@@ -1,9 +1,9 @@
-use super::EnhancementError;
+use super::{EnhancementError, EnhancementModel, RewriteReply};
 use llama_cpp_2::context::params::LlamaContextParams;
 use llama_cpp_2::llama_backend::LlamaBackend;
 use llama_cpp_2::llama_batch::LlamaBatch;
 use llama_cpp_2::model::params::LlamaModelParams;
-use llama_cpp_2::model::LlamaModel;
+use llama_cpp_2::model::{LlamaChatMessage, LlamaChatTemplate, LlamaModel};
 use llama_cpp_2::sampling::LlamaSampler;
 use parking_lot::Mutex;
 use std::num::NonZeroU32;
@@ -11,14 +11,10 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::Instant;
+use tokio::sync::oneshot;
 
-const DEFAULT_MAX_TOKENS: usize = 64;
+const DEFAULT_MAX_TOKENS: usize = 1024;
 const DEFAULT_CONTEXT_SIZE: u32 = 2048;
-
-/// System prompt for transforming transcriptions into clear prompts
-const SYSTEM_PROMPT: &str = r#"You are a helpful assistant that transforms raw speech transcriptions into clear, well-structured text.
-Fix grammar, remove filler words (um, uh, like), and preserve the original intent.
-Output ONLY the improved text, nothing else."#;
 
 #[derive(Debug, Clone, Copy)]
 pub struct LlamaOptions {
@@ -42,7 +38,7 @@ impl Default for LlamaOptions {
 struct WorkerRequest {
     transcription: String,
     system_prompt: String,
-    reply: mpsc::SyncSender<Result<String, EnhancementError>>,
+    reply: oneshot::Sender<Result<String, EnhancementError>>,
 }
 
 /// Owns a llama.cpp worker thread so one context and KV cache stay warm across calls.
@@ -122,19 +118,35 @@ impl LlamaCppModel {
     /// Check if a GGUF model file exists at the given path
     pub fn is_available(model_path: impl AsRef<Path>) -> bool {
         let path = model_path.as_ref();
-        path.exists() && path.extension().is_some_and(|ext| ext == "gguf")
+        path.is_file() && path.extension().is_some_and(|ext| ext == "gguf")
     }
 
-    /// Enhance a transcription by transforming it into a clear prompt
+    /// Rewrite a transcript synchronously.
     pub fn enhance(
         &self,
         transcription: &str,
         system_prompt: Option<&str>,
     ) -> Result<String, EnhancementError> {
-        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        EnhancementModel::enhance(self, transcription, system_prompt)
+    }
+}
+
+impl EnhancementModel for LlamaCppModel {
+    fn name(&self) -> &str {
+        "LlamaCpp"
+    }
+
+    fn submit(
+        &self,
+        transcription: &str,
+        system_prompt: Option<&str>,
+    ) -> Result<RewriteReply, EnhancementError> {
+        let (reply_tx, reply_rx) = oneshot::channel();
         let request = WorkerRequest {
             transcription: transcription.to_string(),
-            system_prompt: system_prompt.unwrap_or(SYSTEM_PROMPT).to_string(),
+            system_prompt: system_prompt
+                .unwrap_or(crate::config::DEFAULT_ENHANCEMENT_SYSTEM_PROMPT)
+                .to_string(),
             reply: reply_tx,
         };
         {
@@ -147,9 +159,7 @@ impl LlamaCppModel {
             tx.send(request)
                 .map_err(|_| EnhancementError::InferenceError("llama worker stopped".into()))?;
         }
-        reply_rx
-            .recv()
-            .map_err(|_| EnhancementError::InferenceError("llama worker dropped reply".into()))?
+        Ok(reply_rx)
     }
 }
 
@@ -256,21 +266,160 @@ fn run_worker(
     let mut output_bytes: Vec<u8> = Vec::with_capacity(512);
 
     while let Ok(req) = req_rx.recv() {
-        let result = run_inference(
-            &model,
-            &mut ctx,
-            &mut batch,
-            context_size,
-            options.max_tokens,
-            &req.transcription,
-            &req.system_prompt,
-            &mut cached_sys_prompt,
-            &mut cached_sys_len,
-            &mut piece_buf,
-            &mut output_bytes,
-        );
+        let cancelled = || req.reply.is_closed();
+        let result = (|| {
+            let (prefix, suffix) = prompt_parts(&model, &req.system_prompt)?;
+            let vocab = model.vocab();
+            let mut prefix_tokens = vocab.tokenize(prefix.as_bytes(), false, true);
+            if vocab.should_add_bos() && prefix_tokens.first() != Some(&vocab.bos()) {
+                prefix_tokens.insert(0, vocab.bos());
+            }
+            let ending = model.vocab().tokenize(suffix.as_bytes(), false, true);
+            let available =
+                (context_size as usize).saturating_sub(prefix_tokens.len() + ending.len());
+            if available < 4 || options.max_tokens < 2 {
+                return Err(EnhancementError::InferenceError(
+                    "No room for a rewrite".into(),
+                ));
+            }
+            // Reserve enough room to copy the input and emit an end token.
+            let budget = (available / 2).min(options.max_tokens).saturating_sub(1);
+            let mut output = String::new();
+            for line in req.transcription.split_inclusive('\n') {
+                let mut rest = line;
+                while !rest.is_empty() {
+                    if cancelled() {
+                        return Err(EnhancementError::InferenceError("Rewrite cancelled".into()));
+                    }
+                    let trimmed = rest.trim_start();
+                    output.push_str(&rest[..rest.len() - trimmed.len()]);
+                    if trimmed.is_empty() {
+                        break;
+                    }
+                    let part = fitting_part(&model, trimmed.trim_end(), budget)?;
+                    let mut tokens = model.vocab().tokenize(part.as_bytes(), false, false);
+                    tokens.extend_from_slice(&ending);
+                    let rewritten = run_inference(
+                        &model,
+                        &mut ctx,
+                        &mut batch,
+                        context_size,
+                        options.max_tokens,
+                        &tokens,
+                        &prefix,
+                        &prefix_tokens,
+                        &mut cached_sys_prompt,
+                        &mut cached_sys_len,
+                        &mut piece_buf,
+                        &mut output_bytes,
+                        &cancelled,
+                    )?;
+                    if rewritten.is_empty() || rewritten.contains(['\n', '\r']) {
+                        return Err(EnhancementError::InferenceError(
+                            "Unexpected line structure".into(),
+                        ));
+                    }
+                    output.push_str(&rewritten);
+                    rest = &trimmed[part.len()..];
+                }
+            }
+            Ok(output)
+        })();
         let _ = req.reply.send(result);
     }
+}
+
+// Render only the framing as special tokens. Dictated template markers stay literal.
+fn prompt_parts(model: &LlamaModel, system: &str) -> Result<(String, String), EnhancementError> {
+    const SLOT: &str = "SONORI_TRANSCRIPT_7D61";
+    let template = match model.chat_template(None) {
+        Ok(t) => t,
+        Err(llama_cpp_2::ChatTemplateError::MissingTemplate) => {
+            LlamaChatTemplate::new("chatml").expect("literal has no NUL")
+        }
+        Err(e) => return Err(EnhancementError::TokenizerError(e.to_string())),
+    };
+    let message = |role: &str, content: &str| {
+        LlamaChatMessage::new(role.into(), content.into())
+            .map_err(|e| EnhancementError::TokenizerError(e.to_string()))
+    };
+    let chat = [message("system", system)?, message("user", SLOT)?];
+    let rendered = match model.apply_chat_template(&template, &chat, true) {
+        Ok(prompt) => prompt,
+        Err(_) => {
+            // llama.cpp does not recognize the BOS + role + newline format.
+            let source = template.to_str().unwrap_or_default();
+            if !["System", "User", "Assistant"]
+                .iter()
+                .all(|role| source.contains(&format!("bos_token + '{role}' + '\n'")))
+                || !source.contains("eos_token + '\n'")
+            {
+                return Err(EnhancementError::TokenizerError(
+                    "llama.cpp cannot render this model's chat template".into(),
+                ));
+            }
+            let vocab = model.vocab();
+            let marker = |token| {
+                vocab
+                    .text(token)
+                    .and_then(|s| s.to_str().ok())
+                    .ok_or_else(|| EnhancementError::TokenizerError("Missing chat marker".into()))
+            };
+            let bos = marker(vocab.bos())?;
+            let eos = marker(vocab.eos())?;
+            format!("{bos}System\n{system}{eos}\n{bos}User\n{SLOT}{eos}\n{bos}Assistant\n")
+        }
+    };
+    let (prefix, suffix) = rendered
+        .split_once(SLOT)
+        .filter(|(_, end)| !end.contains(SLOT))
+        .ok_or_else(|| {
+            EnhancementError::TokenizerError("Template did not preserve the transcript slot".into())
+        })?;
+    Ok((prefix.into(), suffix.into()))
+}
+
+fn fitting_part<'a>(
+    model: &LlamaModel,
+    text: &'a str,
+    budget: usize,
+) -> Result<&'a str, EnhancementError> {
+    let fits = |s: &str| model.vocab().tokenize(s.as_bytes(), false, false).len() <= budget;
+    if fits(text) {
+        return Ok(text);
+    }
+    let mut end = text.len();
+    let mut start = 0;
+    while end - start > 1 {
+        let mid = text.floor_char_boundary((start + end) / 2);
+        if mid == start {
+            break;
+        }
+        if fits(&text[..mid]) {
+            start = mid;
+        } else {
+            end = mid;
+        }
+    }
+    let prefix = &text[..start];
+    let cut = prefix
+        .char_indices()
+        .rev()
+        .find_map(|(i, c)| {
+            (i >= start / 2
+                && matches!(c, '.' | '!' | '?' | '。' | '！' | '？')
+                && text[i + c.len_utf8()..].starts_with(char::is_whitespace))
+            .then_some(i + c.len_utf8())
+        })
+        .or_else(|| prefix.rfind(char::is_whitespace))
+        .unwrap_or(start);
+    let part = text[..cut].trim_end();
+    if part.is_empty() || !fits(part) {
+        return Err(EnhancementError::InferenceError(
+            "Cannot fit text into context".into(),
+        ));
+    }
+    Ok(part)
 }
 
 fn run_inference(
@@ -279,26 +428,17 @@ fn run_inference(
     batch: &mut LlamaBatch<'_>,
     context_size: u32,
     max_tokens: usize,
-    transcription: &str,
+    suffix_tokens: &[llama_cpp_2::token::LlamaToken],
     sys_prompt: &str,
+    prefix_tokens: &[llama_cpp_2::token::LlamaToken],
     cached_sys_prompt: &mut Option<String>,
     cached_sys_len: &mut usize,
     piece_buf: &mut Vec<u8>,
     output_bytes: &mut Vec<u8>,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<String, EnhancementError> {
     let start = Instant::now();
     let vocab = model.vocab();
-
-    let suffix = format!(
-        "<|im_start|>user\n{}<|im_end|>\n<|im_start|>assistant\n",
-        transcription
-    );
-    let suffix_tokens = vocab.tokenize(suffix.as_bytes(), false, true);
-    if suffix_tokens.is_empty() {
-        return Err(EnhancementError::InferenceError(
-            "Prompt produced no tokens".into(),
-        ));
-    }
 
     // Reuse cached system-prompt KV entries when the prompt matches and partial eviction works.
     let reused_prefix = cached_sys_prompt.as_deref() == Some(sys_prompt)
@@ -308,81 +448,39 @@ fn run_inference(
             Ok(true)
         );
 
-    let (prompt_len, prefill_count) = if reused_prefix {
-        let prompt_len = *cached_sys_len + suffix_tokens.len();
-        if prompt_len >= context_size as usize {
-            return Err(EnhancementError::InferenceError(
-                "Prompt exceeds model context size".into(),
-            ));
-        }
-        batch.clear();
-        let last_index = suffix_tokens.len() - 1;
-        for (i, token) in suffix_tokens.iter().enumerate() {
-            batch
-                .add(*token, (*cached_sys_len + i) as i32, &[0], i == last_index)
-                .map_err(|e| {
-                    EnhancementError::InferenceError(format!(
-                        "Failed to add token to batch: {:?}",
-                        e
-                    ))
-                })?;
-        }
-        if let Err(e) = ctx.decode(batch) {
-            ctx.clear_kv_cache();
-            *cached_sys_prompt = None;
-            *cached_sys_len = 0;
-            return Err(EnhancementError::InferenceError(format!(
-                "Failed to decode prompt: {:?}",
-                e
-            )));
-        }
-        (prompt_len, suffix_tokens.len())
+    let prompt_len = prefix_tokens.len() + suffix_tokens.len();
+    let offset = if reused_prefix {
+        prefix_tokens.len()
     } else {
         ctx.clear_kv_cache();
         *cached_sys_prompt = None;
         *cached_sys_len = 0;
-
-        let prefix = format!("<|im_start|>system\n{}<|im_end|>\n", sys_prompt);
-        let prefix_tokens = vocab.tokenize(prefix.as_bytes(), true, true);
-        let prompt_len = prefix_tokens.len() + suffix_tokens.len();
-        if prompt_len >= context_size as usize {
-            return Err(EnhancementError::InferenceError(
-                "Prompt exceeds model context size".into(),
-            ));
-        }
-        batch.clear();
-        for (i, token) in prefix_tokens.iter().enumerate() {
-            batch.add(*token, i as i32, &[0], false).map_err(|e| {
-                EnhancementError::InferenceError(format!("Failed to add token to batch: {:?}", e))
-            })?;
-        }
-        let last_index = suffix_tokens.len() - 1;
-        for (i, token) in suffix_tokens.iter().enumerate() {
-            batch
-                .add(
-                    *token,
-                    (prefix_tokens.len() + i) as i32,
-                    &[0],
-                    i == last_index,
-                )
-                .map_err(|e| {
-                    EnhancementError::InferenceError(format!(
-                        "Failed to add token to batch: {:?}",
-                        e
-                    ))
-                })?;
-        }
-        if let Err(e) = ctx.decode(batch) {
-            ctx.clear_kv_cache();
-            return Err(EnhancementError::InferenceError(format!(
-                "Failed to decode prompt: {:?}",
-                e
-            )));
-        }
+        0
+    };
+    let prefill_count = prompt_len - offset;
+    batch.clear();
+    for (i, token) in prefix_tokens
+        .iter()
+        .chain(suffix_tokens)
+        .enumerate()
+        .skip(offset)
+    {
+        batch
+            .add(*token, i as i32, &[0], i + 1 == prompt_len)
+            .map_err(|e| EnhancementError::InferenceError(format!("Failed to add token: {e:?}")))?;
+    }
+    if let Err(e) = ctx.decode(batch) {
+        ctx.clear_kv_cache();
+        *cached_sys_prompt = None;
+        *cached_sys_len = 0;
+        return Err(EnhancementError::InferenceError(format!(
+            "Failed to decode prompt: {e:?}"
+        )));
+    }
+    if !reused_prefix {
         *cached_sys_prompt = Some(sys_prompt.to_string());
         *cached_sys_len = prefix_tokens.len();
-        (prompt_len, prompt_len)
-    };
+    }
 
     println!(
         "[LlamaCpp] Prefill ({} tokens{}): {:?}",
@@ -414,22 +512,24 @@ fn run_inference(
 
     let mut ended = false;
     for n_cur in (prompt_len as i32..).take(call_max_tokens) {
+        if cancelled() {
+            return Err(EnhancementError::InferenceError("Rewrite cancelled".into()));
+        }
+        // llama_sampler_sample already accepts the selected token.
         let token = sampler.sample(ctx, batch.n_tokens() - 1);
-        sampler.accept(token);
 
         if vocab.is_eog(token) {
             ended = true;
             break;
         }
 
-        piece_buf.clear();
-        vocab.token_to_piece_into(token, piece_buf, true, None);
-        if piece_buf.windows(10).any(|w| w == b"<|im_end|>")
-            || piece_buf.windows(13).any(|w| w == b"<|endoftext|>")
-        {
-            ended = true;
-            break;
+        if vocab.is_control(token) {
+            return Err(EnhancementError::InferenceError(
+                "Unexpected control token".into(),
+            ));
         }
+        piece_buf.clear();
+        vocab.token_to_piece_into(token, piece_buf, false, None);
 
         output_bytes.extend_from_slice(piece_buf);
         token_count += 1;
@@ -457,7 +557,8 @@ fn run_inference(
         ));
     }
 
-    let result = String::from_utf8_lossy(output_bytes);
+    let result = std::str::from_utf8(output_bytes)
+        .map_err(|e| EnhancementError::TokenizerError(e.to_string()))?;
     let decode_elapsed = decode_start.elapsed();
     let tokens_per_sec = if decode_elapsed.as_secs_f64() > 0.0 {
         token_count as f64 / decode_elapsed.as_secs_f64()
