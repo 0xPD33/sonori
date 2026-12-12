@@ -31,6 +31,7 @@ use menu::{MenuAction, MenuState, QuickMenu};
 #[derive(Debug, Clone, PartialEq)]
 pub enum DeliveryOutcome {
     Pasted,
+    Unverified,
     Typed,
     Copied,
     /// The message says what failed and where the text went.
@@ -1130,7 +1131,8 @@ impl CursorOverlay {
             return;
         }
         let (note, error) = match &self.outcome {
-            Some(DeliveryOutcome::Pasted) | None => ("Pasted".to_string(), false),
+            Some(DeliveryOutcome::Pasted) => ("Pasted".to_string(), false),
+            Some(DeliveryOutcome::Unverified) | None => ("Paste unverified".to_string(), false),
             Some(DeliveryOutcome::Typed) => ("Typed".to_string(), false),
             Some(DeliveryOutcome::Copied) => ("Copied".to_string(), false),
             Some(DeliveryOutcome::Failed(message)) => (message.clone(), true),

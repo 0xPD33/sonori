@@ -905,13 +905,9 @@ async fn finalize_transcripts(
             mode: output_mode,
             capture,
         };
-        if let Err(e) = output_tx.try_send(output) {
-            match e {
-                tokio::sync::mpsc::error::TrySendError::Full(_) => {
-                    eprintln!("Paste queue full; dropping transcript paste update");
-                }
-                tokio::sync::mpsc::error::TrySendError::Closed(_) => break,
-            }
+        if output_tx.send(output).await.is_err() {
+            eprintln!("Output worker stopped before transcript delivery");
+            break;
         }
     }
 }
@@ -1119,7 +1115,8 @@ async fn deliver_inner(
             println!("Paste check: no app read the text");
             Failed("Not pasted — it is in the clipboard".to_string())
         }
-        (Ok(()), _) => Pasted,
+        (Ok(()), Some(true)) => Pasted,
+        (Ok(()), None) => ui::DeliveryOutcome::Unverified,
     }
 }
 

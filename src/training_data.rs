@@ -38,9 +38,8 @@ pub fn save(dir: &str, capture: &Capture, outcome: &DeliveryOutcome) -> io::Resu
         .unwrap_or("session")
         .chars()
         .filter(char::is_ascii_alphanumeric)
-        .take(8)
         .collect();
-    let name = format!("audio/{}-{id}.wav", now.format("%Y%m%d-%H%M%S"));
+    let name = format!("audio/{}-{id}.wav", now.format("%Y%m%d-%H%M%S-%f"));
     fs::create_dir_all(dir.join("audio"))?;
     write_wav(&dir.join(&name), &record.audio, record.sample_rate)?;
 
@@ -52,6 +51,7 @@ pub fn save(dir: &str, capture: &Capture, outcome: &DeliveryOutcome) -> io::Resu
         .collect();
     let (delivery, delivery_error) = match outcome {
         DeliveryOutcome::Pasted => ("pasted", None),
+        DeliveryOutcome::Unverified => ("unverified", None),
         DeliveryOutcome::Typed => ("typed", None),
         DeliveryOutcome::Copied => ("copied", None),
         DeliveryOutcome::Failed(message) => ("failed", Some(message.as_str())),
@@ -113,6 +113,10 @@ fn write_wav(path: &Path, samples: &[i16], sample_rate: u32) -> io::Result<()> {
         bytes.extend_from_slice(&sample.to_le_bytes());
     }
     let partial = path.with_extension("wav.part");
-    fs::write(&partial, bytes)?;
-    fs::rename(partial, path)
+    let mut file = fs::File::create_new(&partial)?;
+    file.write_all(&bytes)?;
+    // Publish the complete recording without replacing an existing WAV.
+    let result = fs::hard_link(&partial, path);
+    fs::remove_file(partial)?;
+    result
 }
