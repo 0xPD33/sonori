@@ -2383,9 +2383,8 @@ checksum = "11d3d7f243d5c5a8b9bb5d6dd2b1602c0cb0b9db1621bafc7ed66e35ff9fe092"
 
 [[package]]
 name = "llama-cpp-2"
-version = "0.1.161"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7e5249e590eab4a5015ba35cf078a4548b941e841ef8024310c3a10b2edb7179"
+version = "0.1.162"
+source = "git+https://github.com/utilityai/llama-cpp-rs?rev=7c1275ba#7c1275baa63eeaced147ee40b7b746b5908789e6"
 dependencies = [
  "enumflags2",
  "llama-cpp-sys-2",
@@ -2396,16 +2395,13 @@ dependencies = [
 
 [[package]]
 name = "llama-cpp-sys-2"
-version = "0.1.161"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e9bea77fde41bbc15a278891cd5edd2ba07c5260d162614b41080ba1f100b39b"
+version = "0.1.162"
+source = "git+https://github.com/utilityai/llama-cpp-rs?rev=7c1275ba#7c1275baa63eeaced147ee40b7b746b5908789e6"
 dependencies = [
- "bindgen",
  "cc",
  "cmake",
  "find_cuda_helper",
  "glob",
- "walkdir",
 ]
 
 [[package]]

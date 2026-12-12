@@ -125,15 +125,20 @@ impl MagicModeEnhancer {
                 path.display()
             )));
         }
-        Ok(Box::new(LlamaCppModel::from_file_with_config(
-            &path,
-            LlamaOptions {
-                max_tokens: self.config.max_tokens,
-                gpu_enabled: self.gpu_enabled,
-                threads: self.threads,
-                ..LlamaOptions::default()
-            },
-        )?))
+        let warmup_prompt = self
+            .config
+            .system_prompt
+            .as_deref()
+            .unwrap_or(crate::config::DEFAULT_ENHANCEMENT_SYSTEM_PROMPT)
+            .to_string();
+        let opts = LlamaOptions {
+            max_tokens: self.config.max_tokens,
+            gpu_enabled: self.gpu_enabled,
+            threads: self.threads,
+            warmup_system_prompt: Some(warmup_prompt),
+            ..LlamaOptions::default()
+        };
+        Ok(Box::new(LlamaCppModel::from_file_with_config(&path, opts)?))
     }
 
     /// Keep the caller's original until the entire rewrite passes validation.
@@ -208,7 +213,7 @@ fn validate_rewrite(input: &str, output: &str, protected_terms: &[String]) -> an
                 let word = w.trim_matches(|c: char| !c.is_alphabetic()).to_lowercase();
                 matches!(
                     word.as_str(),
-                    "no" | "not" | "never" | "without" | "neither" | "nor"
+                    "not" | "never" | "without" | "neither" | "nor"
                 ) || word.ends_with("n't")
                     || word.ends_with("n’t")
             })

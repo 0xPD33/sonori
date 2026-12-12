@@ -7,7 +7,7 @@ use std::sync::{
 fn local_config() -> anyhow::Result<AppConfig> {
     let path = std::fs::canonicalize(std::env::var("SONORI_TEST_GGUF")?)?;
     let mut config = AppConfig::default();
-    config.backend_config.gpu_enabled = false;
+    config.backend_config.gpu_enabled = std::env::var("SONORI_TEST_GPU").is_ok_and(|v| v == "1");
     config.enhancement_config.model = Some(path.display().to_string());
     Ok(config)
 }

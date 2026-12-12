@@ -5,6 +5,7 @@ use llama_cpp_2::llama_batch::LlamaBatch;
 use llama_cpp_2::model::params::LlamaModelParams;
 use llama_cpp_2::model::{LlamaChatMessage, LlamaChatTemplate, LlamaModel};
 use llama_cpp_2::sampling::LlamaSampler;
+use llama_cpp_2::{LlamaStateSeqFlags, SeqState};
 use parking_lot::Mutex;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
@@ -16,12 +17,14 @@ use tokio::sync::oneshot;
 const DEFAULT_MAX_TOKENS: usize = 1024;
 const DEFAULT_CONTEXT_SIZE: u32 = 2048;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct LlamaOptions {
     pub max_tokens: usize,
     pub context_size: u32,
     pub gpu_enabled: bool,
     pub threads: usize,
+    /// Optional system prompt to prefill during load so the first rewrite hits warm pipelines and cache.
+    pub warmup_system_prompt: Option<String>,
 }
 
 impl Default for LlamaOptions {
@@ -31,6 +34,7 @@ impl Default for LlamaOptions {
             context_size: DEFAULT_CONTEXT_SIZE,
             gpu_enabled: true,
             threads: 0,
+            warmup_system_prompt: None,
         }
     }
 }
@@ -255,15 +259,25 @@ fn run_worker(
         n_threads
     );
 
+    let mut batch = LlamaBatch::new(context_size as usize, 1);
+    let mut prefix_cache: Option<PrefixCache> = None;
+    let mut piece_buf: Vec<u8> = Vec::with_capacity(64);
+    let mut output_bytes: Vec<u8> = Vec::with_capacity(512);
+
+    if let Some(sys_prompt) = options.warmup_system_prompt.as_deref() {
+        warmup_prefix(
+            &model,
+            &mut ctx,
+            &mut batch,
+            context_size,
+            sys_prompt,
+            &mut prefix_cache,
+        );
+    }
+
     if init_tx.send(Ok(())).is_err() {
         return;
     }
-
-    let mut batch = LlamaBatch::new(context_size as usize, 1);
-    let mut cached_sys_prompt: Option<String> = None;
-    let mut cached_sys_len: usize = 0;
-    let mut piece_buf: Vec<u8> = Vec::with_capacity(64);
-    let mut output_bytes: Vec<u8> = Vec::with_capacity(512);
 
     while let Ok(req) = req_rx.recv() {
         let cancelled = || req.reply.is_closed();
@@ -308,8 +322,7 @@ fn run_worker(
                         &tokens,
                         &prefix,
                         &prefix_tokens,
-                        &mut cached_sys_prompt,
-                        &mut cached_sys_len,
+                        &mut prefix_cache,
                         &mut piece_buf,
                         &mut output_bytes,
                         &cancelled,
@@ -339,16 +352,27 @@ fn prompt_parts(model: &LlamaModel, system: &str) -> Result<(String, String), En
         }
         Err(e) => return Err(EnhancementError::TokenizerError(e.to_string())),
     };
+    let source = template.to_str().unwrap_or_default();
     let message = |role: &str, content: &str| {
         LlamaChatMessage::new(role.into(), content.into())
             .map_err(|e| EnhancementError::TokenizerError(e.to_string()))
     };
     let chat = [message("system", system)?, message("user", SLOT)?];
-    let rendered = match model.apply_chat_template(&template, &chat, true) {
+    let mut rendered = match model.apply_chat_template(&template, &chat, true) {
         Ok(prompt) => prompt,
+        Err(_) if source.contains("<|turn>") && source.contains("<turn|>") => {
+            // Gemma 4 canonical <|turn> template (not recognized by llama_chat_apply_template).
+            let no_think = source.contains("<|channel>thought\n<channel|>")
+                || source.contains("<|channel>thought\\n<channel|>");
+            let tail = if no_think {
+                "<turn|>\n<|turn>model\n<|channel>thought\n<channel|>"
+            } else {
+                "<turn|>\n<|turn>model\n"
+            };
+            format!("<|turn>system\n{system}<turn|>\n<|turn>user\n{SLOT}{tail}")
+        }
         Err(_) => {
             // llama.cpp does not recognize the BOS + role + newline format.
-            let source = template.to_str().unwrap_or_default();
             if !["System", "User", "Assistant"]
                 .iter()
                 .all(|role| source.contains(&format!("bos_token + '{role}' + '\n'")))
@@ -370,6 +394,26 @@ fn prompt_parts(model: &LlamaModel, system: &str) -> Result<(String, String), En
             format!("{bos}System\n{system}{eos}\n{bos}User\n{SLOT}{eos}\n{bos}Assistant\n")
         }
     };
+    // Prepend BOS when the Jinja template emits bos_token but llama.cpp's fallback omitted it.
+    if source.contains("bos_token") {
+        let vocab = model.vocab();
+        if let Some(bos) = vocab.text(vocab.bos()).and_then(|s| s.to_str().ok()) {
+            if !rendered.starts_with(bos) {
+                rendered.insert_str(0, bos);
+            }
+        }
+    }
+    // Close thinking on models whose template disables reasoning with <think></think>.
+    if source.contains("enable_thinking") && source.contains("<think></think>") {
+        if let Some(stripped) = rendered
+            .strip_suffix("<think>\n")
+            .or_else(|| rendered.strip_suffix("<think>"))
+        {
+            rendered = format!("{stripped}<think></think>");
+        } else if !rendered.ends_with("<think></think>") {
+            rendered.push_str("<think></think>");
+        }
+    }
     let (prefix, suffix) = rendered
         .split_once(SLOT)
         .filter(|(_, end)| !end.contains(SLOT))
@@ -422,6 +466,70 @@ fn fitting_part<'a>(
     Ok(part)
 }
 
+struct PrefixCache {
+    prompt: String,
+    len: usize,
+    state: Option<SeqState>,
+}
+
+/// Prefills the static system prompt and runs one dummy decode step during background load
+/// so GPU pipelines compile and the prefix cache is hot before the first dictation.
+fn warmup_prefix(
+    model: &LlamaModel,
+    ctx: &mut llama_cpp_2::context::LlamaContext<'_>,
+    batch: &mut LlamaBatch<'_>,
+    context_size: u32,
+    sys_prompt: &str,
+    prefix_cache: &mut Option<PrefixCache>,
+) {
+    let start = Instant::now();
+    let Ok((prefix, _)) = prompt_parts(model, sys_prompt) else {
+        return;
+    };
+    let vocab = model.vocab();
+    let mut prefix_tokens = vocab.tokenize(prefix.as_bytes(), false, true);
+    if vocab.should_add_bos() && prefix_tokens.first() != Some(&vocab.bos()) {
+        prefix_tokens.insert(0, vocab.bos());
+    }
+    if prefix_tokens.is_empty() || prefix_tokens.len() + 1 >= context_size as usize {
+        return;
+    }
+
+    ctx.clear_kv_cache();
+    batch.clear();
+    for (i, token) in prefix_tokens.iter().enumerate() {
+        if batch.add(*token, i as i32, &[0], false).is_err() {
+            return;
+        }
+    }
+    if ctx.decode(batch).is_err() {
+        ctx.clear_kv_cache();
+        return;
+    }
+
+    let state = ctx.state_seq_get(0, LlamaStateSeqFlags::empty()).ok();
+    *prefix_cache = Some(PrefixCache {
+        prompt: prefix,
+        len: prefix_tokens.len(),
+        state,
+    });
+
+    // Run a 1-token decode step to compile the single-token GPU decode pipeline too.
+    batch.clear();
+    if batch
+        .add(vocab.bos(), prefix_tokens.len() as i32, &[0], true)
+        .is_ok()
+    {
+        let _ = ctx.decode(batch);
+    }
+
+    println!(
+        "[LlamaCpp] Warmup ({} prefix tokens): {:?}",
+        prefix_tokens.len(),
+        start.elapsed()
+    );
+}
+
 fn run_inference(
     model: &LlamaModel,
     ctx: &mut llama_cpp_2::context::LlamaContext<'_>,
@@ -431,8 +539,7 @@ fn run_inference(
     suffix_tokens: &[llama_cpp_2::token::LlamaToken],
     sys_prompt: &str,
     prefix_tokens: &[llama_cpp_2::token::LlamaToken],
-    cached_sys_prompt: &mut Option<String>,
-    cached_sys_len: &mut usize,
+    prefix_cache: &mut Option<PrefixCache>,
     piece_buf: &mut Vec<u8>,
     output_bytes: &mut Vec<u8>,
     cancelled: &dyn Fn() -> bool,
@@ -440,46 +547,74 @@ fn run_inference(
     let start = Instant::now();
     let vocab = model.vocab();
 
-    // Reuse cached system-prompt KV entries when the prompt matches and partial eviction works.
-    let reused_prefix = cached_sys_prompt.as_deref() == Some(sys_prompt)
-        && *cached_sys_len > 0
-        && matches!(
-            ctx.clear_kv_cache_seq(Some(0), Some(*cached_sys_len as u32), None),
-            Ok(true)
-        );
+    // Reuse the cached system-prompt state via KV eviction, or sequence snapshot for hybrid models.
+    let reused_prefix = if let Some(cached) = prefix_cache.as_ref() {
+        if cached.prompt == sys_prompt && cached.len == prefix_tokens.len() && cached.len > 0 {
+            if matches!(
+                ctx.clear_kv_cache_seq(Some(0), Some(cached.len as u32), None),
+                Ok(true)
+            ) {
+                true
+            } else if let Some(state) = cached.state.as_ref() {
+                ctx.clear_kv_cache();
+                ctx.state_seq_set(state, 0).is_ok()
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+    } else {
+        false
+    };
 
     let prompt_len = prefix_tokens.len() + suffix_tokens.len();
-    let offset = if reused_prefix {
-        prefix_tokens.len()
+    let prefill_count = if reused_prefix {
+        suffix_tokens.len()
     } else {
         ctx.clear_kv_cache();
-        *cached_sys_prompt = None;
-        *cached_sys_len = 0;
-        0
+        *prefix_cache = None;
+        if !prefix_tokens.is_empty() {
+            batch.clear();
+            for (i, token) in prefix_tokens.iter().enumerate() {
+                batch.add(*token, i as i32, &[0], false).map_err(|e| {
+                    EnhancementError::InferenceError(format!("Failed to add token: {e:?}"))
+                })?;
+            }
+            if let Err(e) = ctx.decode(batch) {
+                ctx.clear_kv_cache();
+                return Err(EnhancementError::InferenceError(format!(
+                    "Failed to decode prompt prefix: {e:?}"
+                )));
+            }
+            let state = ctx.state_seq_get(0, LlamaStateSeqFlags::empty()).ok();
+            *prefix_cache = Some(PrefixCache {
+                prompt: sys_prompt.to_string(),
+                len: prefix_tokens.len(),
+                state,
+            });
+        }
+        prompt_len
     };
-    let prefill_count = prompt_len - offset;
+
     batch.clear();
-    for (i, token) in prefix_tokens
-        .iter()
-        .chain(suffix_tokens)
-        .enumerate()
-        .skip(offset)
-    {
+    let last_suffix = suffix_tokens.len().saturating_sub(1);
+    for (i, token) in suffix_tokens.iter().enumerate() {
         batch
-            .add(*token, i as i32, &[0], i + 1 == prompt_len)
+            .add(
+                *token,
+                (prefix_tokens.len() + i) as i32,
+                &[0],
+                i == last_suffix,
+            )
             .map_err(|e| EnhancementError::InferenceError(format!("Failed to add token: {e:?}")))?;
     }
     if let Err(e) = ctx.decode(batch) {
         ctx.clear_kv_cache();
-        *cached_sys_prompt = None;
-        *cached_sys_len = 0;
+        *prefix_cache = None;
         return Err(EnhancementError::InferenceError(format!(
             "Failed to decode prompt: {e:?}"
         )));
-    }
-    if !reused_prefix {
-        *cached_sys_prompt = Some(sys_prompt.to_string());
-        *cached_sys_len = prefix_tokens.len();
     }
 
     println!(
@@ -489,11 +624,11 @@ fn run_inference(
         start.elapsed()
     );
 
-    // Low temperature with mild repetition penalty keeps rewrites faithful and stops loops.
+    // Match LFM3's recommended low-temperature sampling (temp 0.1, top_k 50, repeat penalty 1.1).
     let mut sampler = LlamaSampler::chain_simple([
-        LlamaSampler::penalties(vocab.n_tokens(), 64, 1.08, 0.0, 0.0),
-        LlamaSampler::temp(0.2),
-        LlamaSampler::top_p(0.9, 1),
+        LlamaSampler::penalties(vocab.n_tokens(), 64, 1.1, 0.0, 0.0),
+        LlamaSampler::top_k(50),
+        LlamaSampler::temp(0.1),
         LlamaSampler::dist(42),
     ]);
 
@@ -541,8 +676,7 @@ fn run_inference(
 
         if let Err(e) = ctx.decode(batch) {
             ctx.clear_kv_cache();
-            *cached_sys_prompt = None;
-            *cached_sys_len = 0;
+            *prefix_cache = None;
             return Err(EnhancementError::InferenceError(format!(
                 "Failed to decode: {:?}",
                 e
