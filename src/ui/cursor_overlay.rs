@@ -234,6 +234,8 @@ const BUBBLE_MAX_CHARS: usize = 170;
 /// showed live text. Longer text shows only its end.
 const LIVE_LINES: usize = 2;
 const LIVE_DONE_LINES: usize = 3;
+/// Opacity of settled live words before the final transcript commits.
+const LIVE_STABLE_ALPHA: f32 = 0.82;
 /// Opacity of live words that the model may still change.
 const TENTATIVE_ALPHA: f32 = 0.45;
 /// Width kept free at the right of the bubble for its close button, in logical px.
@@ -905,14 +907,16 @@ impl CursorOverlay {
             } => {
                 // Only `Transcribing` counts: `Completed` can linger from the last session.
                 let transcribing = processing_state == ProcessingState::Transcribing;
-                if transcribing {
+                let received = self.handles.delivery.read().received - self.stop_received;
+                let delivered = self.seen_seq - self.stop_seq;
+                if transcribing || received > 0 || delivered > 0 {
                     transcription_seen = true;
+                }
+                if transcribing {
                     last_busy = now;
                 }
                 let idle = transcription_seen && !transcribing;
                 // A transcript arrived that is not pasted yet (Magic Mode, a slow paste).
-                let received = self.handles.delivery.read().received - self.stop_received;
-                let delivered = self.seen_seq - self.stop_seq;
                 let pending = received > delivered;
                 if processing_state == ProcessingState::Error {
                     let message = self
@@ -1744,6 +1748,7 @@ impl CursorOverlay {
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
+        let stable_alpha = self.bubble_ink_alpha(now);
         let Some(renderer) = self.renderer.as_mut() else {
             return;
         };
@@ -1794,7 +1799,7 @@ impl CursorOverlay {
         let bubble_spans = match (scene.bubble_text, &self.bubble) {
             (Some((x, y, alpha)), Some(bubble)) => {
                 let pad = (13.0 * sf, 10.0 * sf);
-                let spans = reveal_spans(bubble, now, alpha);
+                let spans = reveal_spans(bubble, now, alpha, stable_alpha);
                 Some((
                     spans,
                     x + pad.0,
@@ -2222,17 +2227,36 @@ impl CursorOverlay {
                 let secs = now.duration_since(since).as_secs();
                 Some(format!("{}:{:02}", secs / 60, secs % 60))
             }
+            Phase::Processing { .. } if self.is_polishing() => Some("Polishing…".to_string()),
+            Phase::Processing { .. } => Some("Transcribing…".to_string()),
+            _ => None,
+        }
+    }
+
+    fn is_polishing(&self) -> bool {
+        matches!(
+            self.phase,
             Phase::Processing {
                 transcription_seen: true,
                 ..
-            } if self.magic_mode_active()
-                && self.handles.audio_data.read().processing_state
-                    != ProcessingState::Transcribing =>
-            {
-                Some("Polishing…".to_string())
             }
-            Phase::Processing { .. } => Some("Transcribing…".to_string()),
-            _ => None,
+        ) && self.magic_mode_active()
+            && self.handles.audio_data.read().processing_state != ProcessingState::Transcribing
+    }
+
+    /// Ink opacity for settled bubble words: softer while live, pulsing while
+    /// Magic Mode rewrites, and full ink once the final transcript commits.
+    fn bubble_ink_alpha(&self, now: Instant) -> f32 {
+        if self.is_polishing() {
+            let t = now.duration_since(self.started).as_secs_f32();
+            0.56 + 0.14 * (t * 4.2).sin()
+        } else if matches!(
+            self.phase,
+            Phase::Recording { .. } | Phase::Processing { .. } | Phase::Cancelled { .. }
+        ) {
+            LIVE_STABLE_ALPHA
+        } else {
+            1.0
         }
     }
 
@@ -2389,7 +2413,7 @@ fn same_word(a: &str, b: &str) -> bool {
 }
 
 /// The bubble text as spans whose words fade in at their own times, then the note.
-fn reveal_spans(bubble: &Bubble, now: Instant, alpha: f32) -> Vec<(&str, [f32; 4])> {
+fn reveal_spans(bubble: &Bubble, now: Instant, alpha: f32, stable_alpha: f32) -> Vec<(&str, [f32; 4])> {
     let fade = WORD_FADE.as_secs_f32();
     let shown = |since: Instant| {
         let t = now.saturating_duration_since(since).as_secs_f32();
@@ -2407,9 +2431,9 @@ fn reveal_spans(bubble: &Bubble, now: Instant, alpha: f32) -> Vec<(&str, [f32; 4
         .map(|(i, word)| {
             let since = bubble.word_since.get(i).copied().unwrap_or(now);
             let dim = if i >= bubble.dim_from {
-                TENTATIVE_ALPHA
+                TENTATIVE_ALPHA.min(stable_alpha)
             } else {
-                1.0
+                stable_alpha
             };
             (word, color(dim * shown(since)))
         })

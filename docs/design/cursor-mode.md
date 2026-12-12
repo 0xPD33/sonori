@@ -32,11 +32,15 @@ Realtime mode and sessions outside Wayland always use the fixed overlay.
 - Live words (`ui_config.live_text`, off by default): while the user speaks,
   a glass bubble beside the tile shows the session text, at most two lines;
   longer text shows its end after an ellipsis. Words that two preview passes
-  agreed on are solid; the newest words are dim, because they can still
-  change. Words keep their place: only new and changed words fade in. The
-  bubble trails the tile on a softer spring, lags behind in the direction of
-  pointer motion by at most 28 px, and glides when it grows or changes side.
-  It takes no pointer input. After Stop, the same bubble stays, and the final
+  agreed on show softer than final ink; the newest words are dimmer, because
+  they can still change. When two later passes agree on a correction, the
+  bubble updates it in place. Greedy models commit completed phrases at
+  pauses so the preview matches the final chunks and Stop only transcribes
+  the trailing phrase. Words keep their place: only new and changed words
+  fade in. The bubble trails the tile on a softer spring, lags behind in the
+  direction of pointer motion by at most 28 px, and glides when it grows or
+  changes side. It takes no pointer input. After Stop, the same bubble stays,
+  pulses gently while Magic Mode rewrites, and snaps to full ink as the final
   text replaces only the words that differ. Then it shows the delivery note
   and the end of the text, at most three lines.
 - Processing: a soft wave runs across the bars, and the pill says
