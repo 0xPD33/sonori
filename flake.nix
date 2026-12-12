@@ -119,6 +119,8 @@
               openblas
               pipewire  # For ALSA-PipeWire plugin compatibility
             ]);
+            ORT_LIB_LOCATION = "${pkgs.onnxruntime}/lib";
+            ORT_PREFER_DYNAMIC_LINK = "1";
             OPENSSL_STATIC = "0";
             OPENSSL_DIR = pkgs.openssl.dev;
             OPENSSL_INCLUDE_DIR = (
