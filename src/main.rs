@@ -113,9 +113,20 @@ async fn main() -> anyhow::Result<()> {
         return handle_ipc_command(cmd).await;
     }
 
-    if !args.cli {
+    let event_loop = if args.cli {
+        None
+    } else {
         ipc::replace_running_instance().await;
-    }
+        let mut event_loop = winit::event_loop::EventLoop::new()?;
+        if std::env::var_os("SONORI_CONFIG_PATH").is_none()
+            && sonori::config::config_path()
+                .is_some_and(|path| matches!(path.try_exists(), Ok(false)))
+            && !ui::settings_window::first_run(&mut event_loop)?
+        {
+            return Ok(());
+        }
+        Some(event_loop)
+    };
 
     println!("Loading configuration...");
     let (mut app_config, config_path) = read_app_config_with_path();
@@ -261,12 +272,9 @@ async fn main() -> anyhow::Result<()> {
         println!("Manual mode - ready to start recording on demand");
     }
 
-    if args.cli {
-        // CLI mode - no GUI
-        run_cli_mode(transcriber, transcription_mode).await?;
-    } else {
-        // GUI mode - existing behavior
+    if let Some(event_loop) = event_loop {
         run_gui_mode(
+            event_loop,
             transcriber,
             app_config,
             magic_mode_enabled,
@@ -274,6 +282,8 @@ async fn main() -> anyhow::Result<()> {
             menu,
         )
         .await?;
+    } else {
+        run_cli_mode(transcriber, transcription_mode).await?;
     }
 
     Ok(())
@@ -545,6 +555,7 @@ struct Output {
 }
 
 async fn run_gui_mode(
+    event_loop: winit::event_loop::EventLoop,
     transcriber: RealTimeTranscriber,
     app_config: AppConfig,
     magic_mode_enabled: Arc<AtomicBool>,
@@ -722,23 +733,26 @@ async fn run_gui_mode(
     }
 
     // Run the UI with AtomicBool values directly and pass the configuration
-    ui::run_with_audio_data(ui::UiHandles {
-        audio_data: audio_visualization_data,
-        running,
-        recording,
-        magic_mode_enabled,
-        config: app_config,
-        manual_session_sender: Some(manual_session_sender),
-        transcription_mode_ref,
-        tray_command_rx,
-        backend_status: Some(backend_status),
-        backend_command_tx,
-        config_tx,
-        app_tx,
-        hotkey_state,
-        delivery,
-        menu,
-    });
+    ui::run_with_audio_data(
+        event_loop,
+        ui::UiHandles {
+            audio_data: audio_visualization_data,
+            running,
+            recording,
+            magic_mode_enabled,
+            config: app_config,
+            manual_session_sender: Some(manual_session_sender),
+            transcription_mode_ref,
+            tray_command_rx,
+            backend_status: Some(backend_status),
+            backend_command_tx,
+            config_tx,
+            app_tx,
+            hotkey_state,
+            delivery,
+            menu,
+        },
+    );
 
     // UI has exited, perform cleanup
     let mut transcriber = transcriber;

@@ -67,16 +67,38 @@ pub struct UiHandles {
     pub menu: SharedMenuControl,
 }
 
-pub fn run_with_audio_data(handles: UiHandles) {
-    let event_loop = match EventLoop::new() {
-        Ok(event_loop) => event_loop,
-        Err(e) => {
-            eprintln!(
-                "Failed to open the display: {e}. Sonori needs a running Wayland or X11 session."
-            );
-            std::process::exit(1);
+pub(super) fn settings_attributes(
+    event_loop: &dyn ActiveEventLoop,
+    position: Option<(f64, f64)>,
+) -> WindowAttributes {
+    let mut attrs = WindowAttributes::default()
+        .with_title("Sonori Settings")
+        .with_surface_size(surface_size())
+        .with_decorations(false)
+        .with_transparent(true)
+        .with_resizable(false)
+        .with_cursor(CursorIcon::Default);
+
+    if event_loop.is_wayland() {
+        // Layer shell, because this winit fork gives other windows no pointer
+        // events. Without an anchor the compositor centers the surface;
+        // on-demand keyboard focus lets the text fields take typing.
+        let mut wayland_attrs = WindowAttributesWayland::default()
+            .with_layer_shell()
+            .with_layer(Layer::Overlay)
+            .with_exclusive_zone(-1)
+            .with_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+        if let Some((x, y)) = position {
+            wayland_attrs = wayland_attrs
+                .with_anchor(Anchor::TOP | Anchor::LEFT)
+                .with_margin(y.round() as i32, 0, 0, x.round() as i32);
         }
-    };
+        attrs = attrs.with_platform_attributes(Box::new(wayland_attrs));
+    }
+    attrs
+}
+
+pub fn run_with_audio_data(event_loop: EventLoop, handles: UiHandles) {
     handles.menu.waker().set(event_loop.create_proxy());
     let mut app = WindowApp {
         windows: HashMap::new(),
@@ -197,30 +219,7 @@ impl WindowApp {
             return;
         }
 
-        let mut attrs = WindowAttributes::default()
-            .with_title("Sonori Settings")
-            .with_surface_size(surface_size())
-            .with_decorations(false)
-            .with_transparent(true)
-            .with_resizable(false)
-            .with_cursor(CursorIcon::Default);
-
-        if event_loop.is_wayland() {
-            // Layer shell, because this winit fork gives other windows no pointer
-            // events. Without an anchor the compositor centers the surface;
-            // on-demand keyboard focus lets the text fields take typing.
-            let mut wayland_attrs = WindowAttributesWayland::default()
-                .with_layer_shell()
-                .with_layer(Layer::Overlay)
-                .with_exclusive_zone(-1)
-                .with_keyboard_interactivity(KeyboardInteractivity::OnDemand);
-            if let Some((x, y)) = self.settings_position {
-                wayland_attrs = wayland_attrs
-                    .with_anchor(Anchor::TOP | Anchor::LEFT)
-                    .with_margin(y.round() as i32, 0, 0, x.round() as i32);
-            }
-            attrs = attrs.with_platform_attributes(Box::new(wayland_attrs));
-        }
+        let attrs = settings_attributes(event_loop, self.settings_position);
         // Window drags follow relative pointer motion.
         event_loop.listen_device_events(DeviceEvents::Always);
 

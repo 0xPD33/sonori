@@ -2,6 +2,8 @@
 //! saves at once; see `docs/design/settings.md`.
 
 mod model;
+mod setup;
+pub use setup::first_run;
 mod view;
 
 pub(crate) use model::{fit_language, Section};
@@ -63,7 +65,7 @@ struct Drag {
     raw_events: u32,
 }
 
-pub struct SettingsWindow {
+struct Canvas {
     // Dropped before `window`, which it borrows.
     surface: wgpu::Surface<'static>,
     pub window: Arc<dyn Window>,
@@ -74,34 +76,13 @@ pub struct SettingsWindow {
     shapes: ShapeRenderer,
     text: TextRenderer,
     text_size: PhysicalSize<u32>,
-    view: View,
-    /// The config the window shows, with Magic Mode and listening taken from
-    /// the running app.
-    app_config: AppConfig,
-    handles: SettingsHandles,
-    /// Found once: the lookup logs when `SONORI_CONFIG_PATH` is set.
-    config_path: String,
-    applied_config: Option<AppConfig>,
-    mode_request: Option<TranscriptionMode>,
-    close_requested: bool,
-    /// Top-left corner on the output in logical px; `None` while the compositor
-    /// centres the window.
-    position: Option<(f64, f64)>,
-    drag: Option<Drag>,
-    pointer: (f32, f32),
-    peak: f32,
-    /// Runtime state the last frame showed: recording, Magic Mode, listening mode.
-    shown: (bool, bool, u8),
     started: Instant,
 }
 
-impl SettingsWindow {
-    pub fn new(
+impl Canvas {
+    fn new(
         window: Box<dyn Window>,
         gpu: &super::gpu_utils::Gpu,
-        initial_config: &AppConfig,
-        handles: SettingsHandles,
-        position: Option<(f64, f64)>,
         font_system: &mut Option<glyphon::FontSystem>,
     ) -> Result<Self, String> {
         let window: Arc<dyn Window> = Arc::from(window);
@@ -174,70 +155,11 @@ impl SettingsWindow {
             shapes,
             text,
             text_size: size,
-            view: View::new(now),
-            app_config: initial_config.clone(),
-            handles,
-            config_path: crate::config::config_path_for_display(),
-            applied_config: None,
-            mode_request: None,
-            close_requested: false,
-            position,
-            drag: None,
-            pointer: (0.0, 0.0),
-            peak: PEAK_FLOOR,
-            shown: (false, false, 0),
             started: now,
         })
     }
 
-    /// Where the window sits on its output, if the user moved it.
-    pub fn position(&self) -> Option<(f64, f64)> {
-        self.position
-    }
-
-    /// Returns the font database so the next Settings window opens without rescanning fonts.
-    pub fn into_font_system(self) -> glyphon::FontSystem {
-        self.text.into_font_system()
-    }
-
-    pub fn close_requested(&self) -> bool {
-        self.close_requested
-    }
-
-    pub fn take_applied_config(&mut self) -> Option<AppConfig> {
-        self.applied_config.take()
-    }
-
-    /// The listening mode the user picked, for the app to switch to.
-    pub fn take_mode_request(&mut self) -> Option<TranscriptionMode> {
-        self.mode_request.take()
-    }
-
-    /// Shows a config the app applied, e.g. from the quick menu.
-    pub fn sync_config(&mut self, config: &AppConfig) {
-        self.app_config = config.clone();
-        self.window.request_redraw();
-    }
-
-    /// Redraws when runtime state that the window shows changed.
-    pub fn poll(&mut self) {
-        if self.runtime_state() != self.shown {
-            self.window.request_redraw();
-        }
-    }
-
-    fn runtime_state(&self) -> (bool, bool, u8) {
-        let load = |flag: &Option<Arc<AtomicBool>>| {
-            flag.as_ref().is_some_and(|f| f.load(Ordering::Relaxed))
-        };
-        (
-            load(&self.handles.recording),
-            load(&self.handles.magic_mode_enabled),
-            self.handles.transcription_mode.load(Ordering::Relaxed),
-        )
-    }
-
-    pub fn resize(&mut self, width: u32, height: u32) {
+    fn resize(&mut self, width: u32, height: u32) {
         if width == 0 || height == 0 {
             return;
         }
@@ -247,8 +169,7 @@ impl SettingsWindow {
         self.window.request_redraw();
     }
 
-    pub fn draw(&mut self) {
-        self.apply_drag();
+    fn draw(&mut self, build: impl FnOnce(&mut TextRenderer) -> view::Frame) {
         // A lost device panics in get_current_texture; the app rebuilds this window.
         if self.device_lost.get() {
             return;
@@ -268,30 +189,7 @@ impl SettingsWindow {
             self.text_size = size;
         }
         let now = Instant::now();
-        let shown = self.runtime_state();
-        self.shown = shown;
-        self.app_config.enhancement_config.active = shown.1;
-        self.app_config.general_config.transcription_mode =
-            match TranscriptionMode::from_u8(shown.2) {
-                TranscriptionMode::Manual => "manual",
-                TranscriptionMode::RealTime => "realtime",
-            }
-            .to_string();
-        let level = shown.0.then(|| self.mic_level());
-        let hotkey = self.handles.hotkey_state.read();
-        let cx = Context {
-            config: &self.app_config,
-            hotkey: hotkey.trigger().map(str::to_string),
-            hotkey_note: hotkey.describe(),
-            config_path: self.config_path.clone(),
-            history_path: home_relative(&self.app_config.history_config.path),
-            level,
-            sf: self.window.scale_factor() as f32,
-            now,
-        };
-        drop(hotkey);
-        let built = self.view.build(&cx, &mut self.text);
-
+        let built = build(&mut self.text);
         let (width, height) = (size.width as f32, size.height as f32);
         self.shapes.upload(
             &self.device,
@@ -349,7 +247,142 @@ impl SettingsWindow {
         }
         frame.present();
         self.text.trim_atlas();
-        if built.animating || self.drag.is_some() {
+        if built.animating {
+            self.window.request_redraw();
+        }
+    }
+}
+
+pub struct SettingsWindow {
+    canvas: Canvas,
+    pub window: Arc<dyn Window>,
+    view: View,
+    /// The config the window shows, with Magic Mode and listening taken from
+    /// the running app.
+    app_config: AppConfig,
+    handles: SettingsHandles,
+    /// Found once: the lookup logs when `SONORI_CONFIG_PATH` is set.
+    config_path: String,
+    applied_config: Option<AppConfig>,
+    mode_request: Option<TranscriptionMode>,
+    close_requested: bool,
+    /// Top-left corner on the output in logical px; `None` while the compositor
+    /// centres the window.
+    position: Option<(f64, f64)>,
+    drag: Option<Drag>,
+    pointer: (f32, f32),
+    peak: f32,
+    /// Runtime state the last frame showed: recording, Magic Mode, listening mode.
+    shown: (bool, bool, u8),
+}
+
+impl SettingsWindow {
+    pub fn new(
+        window: Box<dyn Window>,
+        gpu: &super::gpu_utils::Gpu,
+        initial_config: &AppConfig,
+        handles: SettingsHandles,
+        position: Option<(f64, f64)>,
+        font_system: &mut Option<glyphon::FontSystem>,
+    ) -> Result<Self, String> {
+        let canvas = Canvas::new(window, gpu, font_system)?;
+        let now = Instant::now();
+        Ok(Self {
+            window: canvas.window.clone(),
+            canvas,
+            view: View::new(now),
+            app_config: initial_config.clone(),
+            handles,
+            config_path: crate::config::config_path_for_display(),
+            applied_config: None,
+            mode_request: None,
+            close_requested: false,
+            position,
+            drag: None,
+            pointer: (0.0, 0.0),
+            peak: PEAK_FLOOR,
+            shown: (false, false, 0),
+        })
+    }
+
+    /// Where the window sits on its output, if the user moved it.
+    pub fn position(&self) -> Option<(f64, f64)> {
+        self.position
+    }
+
+    /// Returns the font database so the next Settings window opens without rescanning fonts.
+    pub fn into_font_system(self) -> glyphon::FontSystem {
+        self.canvas.text.into_font_system()
+    }
+
+    pub fn close_requested(&self) -> bool {
+        self.close_requested
+    }
+
+    pub fn take_applied_config(&mut self) -> Option<AppConfig> {
+        self.applied_config.take()
+    }
+
+    /// The listening mode the user picked, for the app to switch to.
+    pub fn take_mode_request(&mut self) -> Option<TranscriptionMode> {
+        self.mode_request.take()
+    }
+
+    /// Shows a config the app applied, e.g. from the quick menu.
+    pub fn sync_config(&mut self, config: &AppConfig) {
+        self.app_config = config.clone();
+        self.window.request_redraw();
+    }
+
+    /// Redraws when runtime state that the window shows changed.
+    pub fn poll(&mut self) {
+        if self.runtime_state() != self.shown {
+            self.window.request_redraw();
+        }
+    }
+
+    fn runtime_state(&self) -> (bool, bool, u8) {
+        let load = |flag: &Option<Arc<AtomicBool>>| {
+            flag.as_ref().is_some_and(|f| f.load(Ordering::Relaxed))
+        };
+        (
+            load(&self.handles.recording),
+            load(&self.handles.magic_mode_enabled),
+            self.handles.transcription_mode.load(Ordering::Relaxed),
+        )
+    }
+
+    pub fn resize(&mut self, width: u32, height: u32) {
+        self.canvas.resize(width, height);
+    }
+
+    pub fn draw(&mut self) {
+        self.apply_drag();
+        let now = Instant::now();
+        let shown = self.runtime_state();
+        self.shown = shown;
+        self.app_config.enhancement_config.active = shown.1;
+        self.app_config.general_config.transcription_mode =
+            match TranscriptionMode::from_u8(shown.2) {
+                TranscriptionMode::Manual => "manual",
+                TranscriptionMode::RealTime => "realtime",
+            }
+            .to_string();
+        let level = shown.0.then(|| self.mic_level());
+        let hotkey = self.handles.hotkey_state.read();
+        let cx = Context {
+            config: &self.app_config,
+            hotkey: hotkey.trigger().map(str::to_string),
+            hotkey_note: hotkey.describe(),
+            config_path: self.config_path.clone(),
+            history_path: home_relative(&self.app_config.history_config.path),
+            level,
+            sf: self.window.scale_factor() as f32,
+            now,
+        };
+        drop(hotkey);
+        self.canvas.draw(|text| self.view.build(&cx, text));
+        if self.drag.is_some() {
             self.window.request_redraw();
         }
     }

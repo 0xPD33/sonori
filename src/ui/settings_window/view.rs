@@ -2227,7 +2227,7 @@ fn fill(ui: &mut Ui, rect: Rect, corner: f32, mut color: [f32; 4]) {
     ui.shapes.push(fill_shape(ui.sf, rect, corner, color));
 }
 
-fn ring(ui: &mut Ui, rect: Rect, corner: f32, width: f32, mut color: [f32; 4]) {
+pub(super) fn ring(ui: &mut Ui, rect: Rect, corner: f32, width: f32, mut color: [f32; 4]) {
     color[3] *= ui.alpha;
     ui.shapes
         .push(ring_shape(ui.sf, rect, corner, width, color));
@@ -2246,7 +2246,7 @@ fn card(ui: &mut Ui, rect: Rect, corner: f32, fill_alpha: f32, ring_alpha: f32) 
 }
 
 /// A raised button, or a dark slate one.
-fn button(ui: &mut Ui, rect: Rect, label: &str, dark: bool, hover: bool) {
+pub(super) fn button(ui: &mut Ui, rect: Rect, label: &str, dark: bool, hover: bool) {
     if dark {
         ui.panel(rect, 9.0, SLATE_FILL, 1.0);
         if hover {
