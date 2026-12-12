@@ -41,7 +41,7 @@ impl From<std::io::Error> for EnhancementError {
 pub struct MagicModeEnhancer {
     config: EnhancementConfig,
     protected_terms: Vec<String>,
-    gpu_enabled: bool,
+    gpu_enabled: AtomicBool,
     threads: usize,
     enabled: Arc<AtomicBool>,
     model: Mutex<Option<Box<dyn EnhancementModel>>>,
@@ -70,7 +70,7 @@ impl MagicModeEnhancer {
         Self {
             config: app.enhancement_config.clone(),
             protected_terms,
-            gpu_enabled: app.backend_config.gpu_enabled,
+            gpu_enabled: AtomicBool::new(app.enhancement_config.gpu_enabled),
             threads: app.backend_config.threads,
             enabled,
             model: Mutex::new(None),
@@ -108,6 +108,23 @@ impl MagicModeEnhancer {
         Ok(())
     }
 
+    /// Updates GPU preference for Magic Mode and reloads the model if it is active.
+    pub fn set_gpu_enabled(&self, gpu: bool) -> Result<(), EnhancementError> {
+        if self.gpu_enabled.swap(gpu, Ordering::AcqRel) == gpu {
+            return Ok(());
+        }
+        self.cancel.notify_waiters();
+        let mut slot = self.model.lock();
+        *slot = None;
+        if self.enabled.load(Ordering::Acquire) {
+            let model = self.load()?;
+            if self.enabled.load(Ordering::Acquire) {
+                *slot = Some(model);
+            }
+        }
+        Ok(())
+    }
+
     fn load(&self) -> Result<Box<dyn EnhancementModel>, EnhancementError> {
         let model = self.config.model().ok_or_else(|| {
             EnhancementError::ModelNotAvailable(
@@ -133,7 +150,7 @@ impl MagicModeEnhancer {
             .to_string();
         let opts = LlamaOptions {
             max_tokens: self.config.max_tokens,
-            gpu_enabled: self.gpu_enabled,
+            gpu_enabled: self.gpu_enabled.load(Ordering::Acquire),
             threads: self.threads,
             warmup_system_prompt: Some(warmup_prompt),
             ..LlamaOptions::default()

@@ -330,6 +330,8 @@ pub struct EnhancementConfig {
     pub max_tokens: usize,
     /// Whether Magic Mode is on. Kept across restarts.
     pub active: bool,
+    /// Offload Magic Mode LLM layers to a Vulkan GPU when available.
+    pub gpu_enabled: bool,
 }
 
 impl EnhancementConfig {
@@ -349,6 +351,7 @@ impl Default for EnhancementConfig {
             system_prompt: default_enhancement_system_prompt(),
             max_tokens: 1024,
             active: false,
+            gpu_enabled: true,
         }
     }
 }

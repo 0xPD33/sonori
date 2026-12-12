@@ -136,6 +136,15 @@ async fn main() -> anyhow::Result<()> {
         Some(path) => println!("Configuration loaded from {}", path.display()),
         None => println!("Configuration: using defaults (no config file found)"),
     }
+    // Cap OpenMP and OpenBLAS thread pools when unset so prebuilt ONNX Runtime
+    // or OpenBLAS libraries do not oversubscribe every logical CPU core.
+    let threads = app_config.backend_config.threads.max(1).to_string();
+    if std::env::var_os("OMP_NUM_THREADS").is_none() {
+        std::env::set_var("OMP_NUM_THREADS", &threads);
+    }
+    if std::env::var_os("OPENBLAS_NUM_THREADS").is_none() {
+        std::env::set_var("OPENBLAS_NUM_THREADS", &threads);
+    }
     if app_config.training_data.enabled {
         eprintln!(
             "Warning: training data capture is on. Sonori saves the audio and the text of every dictation in {}.",
@@ -618,16 +627,42 @@ async fn run_gui_mode(
         backend_status.clone(),
     ));
 
-    // Settings and `sonori language` change the language without a restart.
+    // Settings and `sonori language` apply runtime config changes without a restart.
     {
         let language = transcriber.get_language();
         let mut config_rx = config_rx;
+        let enhancer = magic_mode_enhancer.clone();
+        let active = magic_mode_enabled.clone();
+        let status = backend_status.clone();
+        let mut last_magic_gpu = app_config.enhancement_config.gpu_enabled;
         tokio::spawn(async move {
             while config_rx.changed().await.is_ok() {
-                let new_language = config_rx.borrow().general_config.language.clone();
+                let (new_language, new_magic_gpu) = {
+                    let cfg = config_rx.borrow();
+                    (
+                        cfg.general_config.language.clone(),
+                        cfg.enhancement_config.gpu_enabled,
+                    )
+                };
                 if *language.read() != new_language {
                     println!("Transcription language set to {}", new_language);
                     *language.write() = new_language;
+                }
+                if new_magic_gpu != last_magic_gpu {
+                    last_magic_gpu = new_magic_gpu;
+                    if let Some(enhancer) = enhancer.clone() {
+                        let active = active.clone();
+                        let status = status.clone();
+                        tokio::task::spawn_blocking(move || {
+                            if let Err(error) = enhancer.set_gpu_enabled(new_magic_gpu) {
+                                active.store(false, Ordering::Release);
+                                eprintln!("Magic Mode reload failed: {error}");
+                                status
+                                    .write()
+                                    .report_error(format!("Magic Mode reload failed: {error}"));
+                            }
+                        });
+                    }
                 }
             }
         });

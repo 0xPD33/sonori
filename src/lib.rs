@@ -2,6 +2,7 @@ pub mod config;
 pub mod copy;
 pub mod doctor;
 pub mod enhancement;
+pub mod hardware;
 pub mod hotkey;
 pub mod input_method;
 pub mod ipc;

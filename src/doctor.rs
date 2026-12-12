@@ -409,6 +409,29 @@ fn gpu(report: &mut Report) {
         }
         Err(e) => report.item(Level::Fail, "GPU", e),
     }
+
+    let hw = quiet_stderr(crate::hardware::probe);
+    if hw.gpus.is_empty() {
+        report.item(
+            Level::Warn,
+            "Compute GPU",
+            "no hardware Vulkan compute GPU detected (models run on CPU)",
+        );
+    } else {
+        for dev in &hw.gpus {
+            report.item(
+                Level::Info,
+                &format!("Compute ({})", dev.backend),
+                format!(
+                    "{} — {} total, {} free ({:?})",
+                    dev.name,
+                    crate::hardware::format_gib(dev.vram_total_bytes),
+                    crate::hardware::format_gib(dev.vram_free_bytes),
+                    dev.kind,
+                ),
+            );
+        }
+    }
 }
 
 /// Clears an offscreen texture and reads it back: proves the device runs work.

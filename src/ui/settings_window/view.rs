@@ -497,7 +497,7 @@ impl View {
             Flag::LiveText => (
                 "Show words while you speak?",
                 format!(
-                    "Sonori transcribes your speech again about twice a second and shows the words beside the pointer. Dim words can still change. The pasted text comes from the full transcription, so it can differ a little. This keeps the model busy while you speak: it needs a GPU and a fast model, such as Parakeet. Long dictations are then cut every 20 s instead of at the model's length. Applies after a restart.\n\n{}",
+                    "Sonori transcribes your speech again about twice a second and shows the words beside the pointer. Dim words can still change. The pasted text comes from the full transcription, so it can differ a little. This keeps the model busy while you speak, so it works best with a fast model such as Granite or Parakeet. Applies after a restart.\n\n{}",
                     live_text_fit(config)
                 ),
                 "Turn on",
@@ -955,11 +955,18 @@ impl View {
                         Control::Select(Choice::Language),
                     ));
                 }
-                v.push(row(
-                    "Magic Mode",
-                    "A local language model cleans up grammar and filler words before pasting.",
-                    Control::Switch(Flag::Magic),
-                ));
+                let hw = crate::hardware::probe();
+                let magic_desc = match (c.enhancement_config.gpu_enabled, hw.magic_gpu_availability())
+                {
+                    (true, crate::hardware::GpuAvailability::Available { device_summary }) => {
+                        format!(
+                            "A local language model cleans up grammar and filler words before pasting. Uses {device_summary}."
+                        )
+                    }
+                    _ => "A local language model cleans up grammar and filler words before pasting. Runs on the CPU."
+                        .to_string(),
+                };
+                v.push(row("Magic Mode", magic_desc, Control::Switch(Flag::Magic)));
                 v.push(row(
                     "Sounds",
                     "A short tone when recording starts and stops. Applies after a restart.",
@@ -975,12 +982,29 @@ impl View {
             }
             Section::Speech => {
                 v.push(Item::Presets);
+                let hw = crate::hardware::probe();
+                let speech_device_note = match hw.speech_gpu_availability(c.backend_config.backend)
+                {
+                    crate::hardware::GpuAvailability::Available { device_summary }
+                        if c.backend_config.gpu_enabled =>
+                    {
+                        format!("Hardware: runs on {device_summary}.")
+                    }
+                    crate::hardware::GpuAvailability::Available { .. } => {
+                        "Hardware: runs on CPU (GPU is turned off in Advanced below).".to_string()
+                    }
+                    crate::hardware::GpuAvailability::Unavailable(reason) => {
+                        format!("Hardware: {reason}")
+                    }
+                };
                 if preset_of(c).is_none() {
                     v.push(Item::Note(format!(
-                        "Now using {} · {}. Pick a card to switch.",
+                        "Now using {} · {}. {speech_device_note}",
                         backend_name(c.backend_config.backend),
                         c.general_config.model
                     )));
+                } else {
+                    v.push(Item::Note(speech_device_note));
                 }
                 let quants = super::model::quantizations(c);
                 let hidden_gpu = super::model::hidden_gpu_quant_labels(c);
@@ -1015,21 +1039,26 @@ impl View {
                         control: Control::Value(format!("{label} (fixed)"), false),
                     }
                 };
-                let gpu_row = if speechcore::backend_has_gpu_support(c.backend_config.backend) {
-                    Row {
-                        title: "Use the GPU",
-                        desc: "Faster transcription with Vulkan, CUDA, or an ONNX GPU provider."
-                            .to_string(),
-                        control: Control::Switch(Flag::Gpu),
+                let hw = crate::hardware::probe();
+                let vram_warn = hw.vram_warning(c);
+                let gpu_row = match hw.speech_gpu_availability(c.backend_config.backend) {
+                    crate::hardware::GpuAvailability::Available { device_summary } => {
+                        let mut desc = format!("Use {device_summary} for faster transcription.");
+                        if let Some(warn) = &vram_warn {
+                            desc.push(' ');
+                            desc.push_str(warn);
+                        }
+                        Row {
+                            title: "Use the GPU",
+                            desc,
+                            control: Control::Switch(Flag::Gpu),
+                        }
                     }
-                } else {
-                    Row {
+                    crate::hardware::GpuAvailability::Unavailable(reason) => Row {
                         title: "Use the GPU",
-                        desc:
-                            "This build runs this backend on the CPU (no GPU provider compiled in)."
-                                .to_string(),
+                        desc: reason,
                         control: Control::Value("CPU only".to_string(), false),
-                    }
+                    },
                 };
                 let mut rows = vec![
                     Row {
@@ -1109,7 +1138,7 @@ impl View {
                     ));
                     v.push(row(
                         "Words while you speak",
-                        "Shows the text beside the pointer while you dictate. Needs a GPU and a fast model, such as Parakeet. Applies after a restart.",
+                        "Shows the text beside the pointer while you dictate. Works best with a fast model, such as Granite or Parakeet. Applies after a restart.",
                         Control::Switch(Flag::LiveText),
                     ));
                 } else {
@@ -1200,6 +1229,28 @@ impl View {
                     },
                     Control::Switch(Flag::MagicModel),
                 ));
+                let hw = crate::hardware::probe();
+                let magic_gpu_row = match hw.magic_gpu_availability() {
+                    crate::hardware::GpuAvailability::Available { device_summary } => {
+                        let mut desc =
+                            format!("Use {device_summary} for Magic Mode rewrites (Vulkan).");
+                        if let Some(warn) = hw.vram_warning(c) {
+                            desc.push(' ');
+                            desc.push_str(&warn);
+                        }
+                        Row {
+                            title: "Magic Mode GPU",
+                            desc,
+                            control: Control::Switch(Flag::MagicGpu),
+                        }
+                    }
+                    crate::hardware::GpuAvailability::Unavailable(reason) => Row {
+                        title: "Magic Mode GPU",
+                        desc: reason,
+                        control: Control::Value("CPU only".to_string(), false),
+                    },
+                };
+                v.push(Item::Row(magic_gpu_row));
                 v.push(Item::Group("Files"));
                 v.push(row(
                     "Keep a history",
@@ -2162,21 +2213,41 @@ impl View {
 fn live_text_fit(config: &AppConfig) -> String {
     use speechcore::BackendType;
     let model = &config.general_config.model;
-    if !config.backend_config.gpu_enabled {
-        return format!("Your setup: {model} without the GPU. The words will come late, and Stop can take longer.");
+    let on_gpu = config.backend_config.gpu_enabled
+        && crate::hardware::probe()
+            .speech_gpu_availability(config.backend_config.backend)
+            .is_available();
+    if !on_gpu {
+        return match config.backend_config.backend {
+            BackendType::Granite => format!(
+                "Your setup: {model} on the CPU. Fast enough for live words on a modern CPU."
+            ),
+            BackendType::Parakeet => format!(
+                "Your setup: {model} on the CPU. Works well for live words on a modern CPU, with higher CPU load."
+            ),
+            BackendType::Nemotron => format!(
+                "Your setup: {model} on the CPU. Live words re-run on the CPU."
+            ),
+            BackendType::Moonshine if model.contains("streaming") => format!(
+                "Your setup: {model} on the CPU. Live words re-run on the CPU."
+            ),
+            _ => format!(
+                "Your setup: {model} on the CPU. The words will come late, and Stop can take longer."
+            ),
+        };
     }
     match config.backend_config.backend {
         BackendType::Parakeet => format!("Your setup: {model} on the GPU. This suits live words."),
-        BackendType::Granite => format!("Your setup: {model}. Fast non-autoregressive CTC."),
-        BackendType::Nemotron => format!("Your setup: {model} streams its own live words."),
+        BackendType::Granite => format!("Your setup: {model} on the GPU. Fast CTC."),
+        BackendType::Nemotron => format!("Your setup: {model} on the GPU."),
         BackendType::Moonshine if model.contains("streaming") => {
-            format!("Your setup: {model} streams its own live words.")
+            format!("Your setup: {model} on the GPU.")
         }
         BackendType::Moonshine => {
             format!("Your setup: {model} on the GPU. Small and fast, but less accurate.")
         }
         _ => format!(
-            "Your setup: {model}, a Whisper model. Its passes are slow; Parakeet works better."
+            "Your setup: {model}, a Whisper model on the GPU. Its passes are slow for live words."
         ),
     }
 }

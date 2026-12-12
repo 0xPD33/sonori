@@ -22,19 +22,13 @@ use crate::ui::{
 /// Returns false when the user quits without creating a configuration.
 pub fn first_run(events: &mut EventLoop) -> anyhow::Result<bool> {
     let gpu = Gpu::new().map_err(anyhow::Error::msg)?;
-    let adapter = gpu.adapter.get_info();
-    let hardware = adapter.backend == wgpu::Backend::Vulkan
-        && matches!(
-            adapter.device_type,
-            wgpu::DeviceType::DiscreteGpu | wgpu::DeviceType::IntegratedGpu
-        );
+    let hw = crate::hardware::probe();
     let mut setup = Setup {
         gpu,
         canvas: None,
         result: Ok(false),
         page: Page {
-            hardware,
-            device: format!("{} CPU threads   ·   {}", num_cpus::get(), adapter.name),
+            device: hw.summary_line(),
             multilingual: false,
             selected: 0,
             times: [None; PRESETS.len()],
@@ -77,7 +71,6 @@ enum Action {
 }
 
 struct Page {
-    hardware: bool,
     device: String,
     multilingual: bool,
     selected: usize,
@@ -120,11 +113,18 @@ impl Page {
         if tested.len() >= 2 {
             return tested.iter().min().unwrap().1;
         }
-        let preferred = if self.hardware && self.multilingual {
+        let hw = crate::hardware::probe();
+        let whisper_gpu = hw
+            .speech_gpu_availability(BackendType::WhisperCpp)
+            .is_available();
+        let parakeet_gpu = hw
+            .speech_gpu_availability(BackendType::Parakeet)
+            .is_available();
+        let preferred = if whisper_gpu && self.multilingual {
             BackendType::WhisperCpp
         } else if num_cpus::get() < 4 && !self.multilingual {
             BackendType::Moonshine
-        } else if self.hardware && speechcore::backend_has_gpu_support(BackendType::Parakeet) {
+        } else if parakeet_gpu {
             BackendType::Parakeet
         } else {
             BackendType::Granite
@@ -136,11 +136,22 @@ impl Page {
             .unwrap_or(choices[0])
     }
 
+    fn gpu_plan(&self) -> crate::hardware::GpuPlan {
+        let preset = &PRESETS[self.selected];
+        let defaults = AppConfig::default();
+        crate::hardware::probe().plan_gpu(
+            preset.backend,
+            preset.model,
+            defaults.backend_config.quantization_level,
+        )
+    }
+
     fn config(&self) -> AppConfig {
         let mut config = AppConfig::default();
         config.general_config.language = if self.multilingual { "auto" } else { "en" }.into();
-        config.backend_config.gpu_enabled =
-            self.hardware && speechcore::backend_has_gpu_support(PRESETS[self.selected].backend);
+        let plan = self.gpu_plan();
+        config.backend_config.gpu_enabled = plan.speech_gpu;
+        config.enhancement_config.gpu_enabled = plan.magic_gpu;
         Change::Preset(self.selected).apply(&mut config);
         config
     }
@@ -263,11 +274,8 @@ impl Page {
             }
             self.targets.push((r, Action::Model(i)));
         }
-        let mode = if self.config().backend_config.gpu_enabled {
-            "GPU"
-        } else {
-            "CPU"
-        };
+        let plan = self.gpu_plan();
+        let mode = if plan.speech_gpu { "GPU" } else { "CPU" };
         let note = if self.message.is_empty() {
             format!(
                 "{} on {}   ·   Sonori downloads the model when you test or start.",
@@ -276,13 +284,24 @@ impl Page {
         } else {
             self.message.clone()
         };
-        let note = fit(&mut ui, &note, 14., 750. * sf);
-        ui.label_top(&note, px(33.), px(414.), 14., false, INK, 1.);
+        let note = fit(&mut ui, &note, 13.5, 750. * sf);
+        ui.label_top(&note, px(33.), px(410.), 13.5, false, INK, 1.);
+        let gpu_notice = fit(&mut ui, &plan.notice, 12.5, 750. * sf);
+        let notice_color = if plan.vram_tight { SLATE } else { INK_2 };
+        ui.label_top(
+            &gpu_notice,
+            px(33.),
+            px(434.),
+            12.5,
+            false,
+            notice_color,
+            1.,
+        );
         ui.label_top(
             "Compare speed on a 5.4-second English recording. The test keeps your microphone off.",
             px(33.),
-            px(441.),
-            13.,
+            px(458.),
+            12.5,
             false,
             INK_2,
             1.,
@@ -323,7 +342,7 @@ impl Page {
 }
 
 fn fit(ui: &mut Ui, text: &str, size: f32, width: f32) -> String {
-    let mut line: String = text.chars().take(120).collect();
+    let mut line: String = text.chars().take(180).collect();
     while ui.measure(&line, size, false) > width && !line.is_empty() {
         line.pop();
     }

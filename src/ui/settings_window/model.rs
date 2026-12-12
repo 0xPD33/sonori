@@ -342,6 +342,7 @@ pub enum Flag {
     TrainingData,
     Tray,
     Gpu,
+    MagicGpu,
 }
 
 impl Flag {
@@ -363,6 +364,7 @@ impl Flag {
             Flag::TrainingData => c.training_data.enabled,
             Flag::Tray => c.window_behavior_config.show_in_system_tray,
             Flag::Gpu => c.backend_config.gpu_enabled,
+            Flag::MagicGpu => c.enhancement_config.gpu_enabled,
         }
     }
 
@@ -384,6 +386,7 @@ impl Flag {
             Flag::TrainingData => &mut c.training_data.enabled,
             Flag::Tray => &mut c.window_behavior_config.show_in_system_tray,
             Flag::Gpu => &mut c.backend_config.gpu_enabled,
+            Flag::MagicGpu => &mut c.enhancement_config.gpu_enabled,
         };
         *field = value;
         if matches!(self, Flag::Gpu) {
@@ -399,7 +402,11 @@ impl Flag {
 
     fn effect(self) -> Effect {
         match self {
-            Flag::Magic | Flag::Typewriter | Flag::RecordingDot | Flag::History => Effect::Now,
+            Flag::Magic
+            | Flag::MagicGpu
+            | Flag::Typewriter
+            | Flag::RecordingDot
+            | Flag::History => Effect::Now,
             Flag::Gpu => Effect::Reload,
             _ => Effect::Restart,
         }
@@ -591,17 +598,19 @@ pub fn backend_name(backend: BackendType) -> &'static str {
 
 /// Quantizations allowed for the configured model and GPU state.
 pub fn quantizations(c: &AppConfig) -> Vec<QuantOption> {
-    speechcore::available_quantizations(
-        c.backend_config.backend,
-        &c.general_config.model,
-        c.backend_config.gpu_enabled,
-    )
+    let gpu_ok = c.backend_config.gpu_enabled
+        && crate::hardware::probe()
+            .speech_gpu_availability(c.backend_config.backend)
+            .is_available();
+    speechcore::available_quantizations(c.backend_config.backend, &c.general_config.model, gpu_ok)
 }
 
 /// Labels of GPU-only quantizations hidden by the current CPU/GPU setup.
 pub fn hidden_gpu_quant_labels(c: &AppConfig) -> Vec<&'static str> {
     let gpu_ok = c.backend_config.gpu_enabled
-        && speechcore::backend_has_gpu_support(c.backend_config.backend);
+        && crate::hardware::probe()
+            .speech_gpu_availability(c.backend_config.backend)
+            .is_available();
     if gpu_ok {
         return Vec::new();
     }
@@ -613,11 +622,15 @@ pub fn hidden_gpu_quant_labels(c: &AppConfig) -> Vec<&'static str> {
 }
 
 fn fit_precision(c: &mut AppConfig) {
+    let gpu_ok = c.backend_config.gpu_enabled
+        && crate::hardware::probe()
+            .speech_gpu_availability(c.backend_config.backend)
+            .is_available();
     c.backend_config.quantization_level = speechcore::effective_quantization(
         c.backend_config.backend,
         &c.general_config.model,
         c.backend_config.quantization_level,
-        c.backend_config.gpu_enabled,
+        gpu_ok,
     );
 }
 
