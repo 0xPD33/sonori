@@ -84,11 +84,14 @@ struct CachedTextLayout {
     text: String,
     font_size: f32,
     buffer_width: f32,
-    color: [u8; 4],
+    bundled_font: bool,
 }
 
 struct CachedSpansLayout {
-    spans: Vec<(String, [u8; 4])>,
+    text: String,
+    /// Coalesced `(byte_end, rgba)` runs; empty when all spans share one color
+    /// so `TextArea.default_color` updates opacity/color without reshaping.
+    runs: Vec<(usize, [u8; 4])>,
     font_size_bits: u32,
     line_height_bits: u32,
     buffer_width_bits: u32,
@@ -122,6 +125,62 @@ fn rgba_u8(c: [f32; 4]) -> [u8; 4] {
         (c[2] * 255.0) as u8,
         (c[3].clamp(0.0, 1.0) * 255.0) as u8,
     ]
+}
+
+fn spans_match_cache(
+    cached: &CachedSpansLayout,
+    spans: &[(&str, [f32; 4])],
+    uniform_color: bool,
+) -> bool {
+    let mut pos = 0usize;
+    for (part, _) in spans {
+        if cached.text.get(pos..pos + part.len()) != Some(*part) {
+            return false;
+        }
+        pos += part.len();
+    }
+    if pos != cached.text.len() {
+        return false;
+    }
+    if uniform_color {
+        return cached.runs.is_empty();
+    }
+    if cached.runs.is_empty() {
+        return false;
+    }
+    let mut run_idx = 0usize;
+    let mut end = 0usize;
+    let mut cur_color: Option<[u8; 4]> = None;
+    for (part, color) in spans {
+        if part.is_empty() {
+            continue;
+        }
+        let rgba = rgba_u8(*color);
+        match cur_color {
+            None => {
+                cur_color = Some(rgba);
+                end = part.len();
+            }
+            Some(prev) if prev == rgba => {
+                end += part.len();
+            }
+            Some(prev) => {
+                if cached.runs.get(run_idx) != Some(&(end, prev)) {
+                    return false;
+                }
+                run_idx += 1;
+                cur_color = Some(rgba);
+                end += part.len();
+            }
+        }
+    }
+    if let Some(last) = cur_color {
+        if cached.runs.get(run_idx) != Some(&(end, last)) {
+            return false;
+        }
+        run_idx += 1;
+    }
+    run_idx == cached.runs.len()
 }
 
 impl TextRenderer {
@@ -329,12 +388,13 @@ impl TextRenderer {
         );
 
         // Wrap at the text area width, with unlimited height for scrolling.
+        // Omit color from Attrs so TextArea.default_color animates without reshaping.
         let buffer_width = area_width as f32 - (LEFT_MARGIN + RIGHT_MARGIN);
         let needs_layout = self.cached_layout.as_ref().is_none_or(|cached| {
             cached.text != text
                 || cached.font_size != font_size
                 || cached.buffer_width != buffer_width
-                || cached.color != text_color_rgba
+                || cached.bundled_font != self.bundled_font
         });
 
         if needs_layout {
@@ -346,7 +406,7 @@ impl TextRenderer {
             self.buffer.set_text(
                 &mut self.font_system,
                 text,
-                &Attrs::new().family(family).color(text_color),
+                &Attrs::new().family(family),
                 Shaping::Advanced,
             );
             self.buffer.shape_until_scroll(&mut self.font_system, true);
@@ -354,7 +414,7 @@ impl TextRenderer {
                 text: text.to_string(),
                 font_size,
                 buffer_width,
-                color: text_color_rgba,
+                bundled_font: self.bundled_font,
             });
         }
         text_color
@@ -396,22 +456,39 @@ impl TextRenderer {
         let buffer_width_bits = buffer_width.to_bits();
         let bundled_font = self.bundled_font;
 
+        let mut first_rgba = None;
+        let mut uniform_color = true;
+        for (text, color) in spans {
+            if text.is_empty() {
+                continue;
+            }
+            let rgba = rgba_u8(*color);
+            match first_rgba {
+                None => first_rgba = Some(rgba),
+                Some(first) if first != rgba => {
+                    uniform_color = false;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let default_rgba = first_rgba.unwrap_or([0; 4]);
+
         let needs_layout = self.cached_spans.as_ref().is_none_or(|cached| {
             cached.font_size_bits != font_size_bits
                 || cached.line_height_bits != line_height_bits
                 || cached.buffer_width_bits != buffer_width_bits
                 || cached.bundled_font != bundled_font
-                || cached.spans.len() != spans.len()
-                || cached
-                    .spans
-                    .iter()
-                    .zip(spans)
-                    .any(|((ct, cc), (t, c))| ct != t || *cc != rgba_u8(*c))
+                || !spans_match_cache(cached, spans, uniform_color)
         });
 
         let to_color = |rgba: [u8; 4]| Color::rgba(rgba[0], rgba[1], rgba[2], rgba[3]);
         if needs_layout {
             let base = Attrs::new().family(self.body_family());
+            let total_len = spans.iter().map(|(t, _)| t.len()).sum();
+            let mut text = String::with_capacity(total_len);
+            let mut runs: Vec<(usize, [u8; 4])> = Vec::new();
+
             self.spans_buffer.lines.clear();
             self.spans_buffer.set_metrics(
                 &mut self.font_system,
@@ -419,31 +496,53 @@ impl TextRenderer {
             );
             self.spans_buffer
                 .set_size(&mut self.font_system, Some(buffer_width), None);
-            self.spans_buffer.set_rich_text(
-                &mut self.font_system,
-                spans
-                    .iter()
-                    .map(|(text, color)| (*text, base.clone().color(to_color(rgba_u8(*color))))),
-                &base,
-                Shaping::Advanced,
-                None,
-            );
+
+            if uniform_color {
+                for (part, _) in spans {
+                    text.push_str(part);
+                }
+                self.spans_buffer
+                    .set_text(&mut self.font_system, &text, &base, Shaping::Advanced);
+            } else {
+                for (part, color) in spans {
+                    if part.is_empty() {
+                        continue;
+                    }
+                    text.push_str(part);
+                    let rgba = rgba_u8(*color);
+                    let end = text.len();
+                    if let Some(last) = runs.last_mut().filter(|(_, lc)| *lc == rgba) {
+                        last.0 = end;
+                    } else {
+                        runs.push((end, rgba));
+                    }
+                }
+                let mut start = 0usize;
+                let rich = runs.iter().map(|&(end, rgba)| {
+                    let slice = &text[start..end];
+                    start = end;
+                    (slice, base.clone().color(to_color(rgba)))
+                });
+                self.spans_buffer.set_rich_text(
+                    &mut self.font_system,
+                    rich,
+                    &base,
+                    Shaping::Advanced,
+                    None,
+                );
+            }
             self.spans_buffer
                 .shape_until_scroll(&mut self.font_system, true);
             self.cached_spans = Some(CachedSpansLayout {
-                spans: spans
-                    .iter()
-                    .map(|(text, color)| ((*text).to_string(), rgba_u8(*color)))
-                    .collect(),
+                text,
+                runs,
                 font_size_bits,
                 line_height_bits,
                 buffer_width_bits,
                 bundled_font,
             });
         }
-        spans
-            .first()
-            .map_or(Color::rgba(0, 0, 0, 0), |(_, c)| to_color(rgba_u8(*c)))
+        to_color(default_rgba)
     }
 
     /// Renders `spans` (each text with its own color) as one wrapped paragraph,

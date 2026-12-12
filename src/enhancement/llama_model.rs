@@ -1,5 +1,6 @@
 use super::{EnhancementError, EnhancementModel, RewriteReply};
 use llama_cpp_2::context::params::LlamaContextParams;
+use llama_cpp_2::context::LlamaContext;
 use llama_cpp_2::llama_backend::LlamaBackend;
 use llama_cpp_2::llama_batch::LlamaBatch;
 use llama_cpp_2::model::params::LlamaModelParams;
@@ -184,45 +185,6 @@ fn run_worker(
         }
     };
 
-    // LlamaModelParams::default() sets n_gpu_layers to -1 (all GPU layers).
-    // Set 0 explicitly for CPU-only configs, and fall back to CPU if GPU load fails.
-    let want_gpu = options.gpu_enabled && backend.supports_gpu_offload();
-    let (model, using_gpu) = if want_gpu {
-        let gpu_params = LlamaModelParams::default();
-        match LlamaModel::load_from_file(&backend, &path, &gpu_params) {
-            Ok(model) => (model, true),
-            Err(gpu_err) => {
-                eprintln!(
-                    "GPU load failed for GGUF model ({:?}); falling back to CPU",
-                    gpu_err
-                );
-                let cpu_params = LlamaModelParams::default().with_n_gpu_layers(0);
-                match LlamaModel::load_from_file(&backend, &path, &cpu_params) {
-                    Ok(model) => (model, false),
-                    Err(e) => {
-                        let _ = init_tx.send(Err(EnhancementError::InferenceError(format!(
-                            "Failed to load GGUF model: {:?}",
-                            e
-                        ))));
-                        return;
-                    }
-                }
-            }
-        }
-    } else {
-        let cpu_params = LlamaModelParams::default().with_n_gpu_layers(0);
-        match LlamaModel::load_from_file(&backend, &path, &cpu_params) {
-            Ok(model) => (model, false),
-            Err(e) => {
-                let _ = init_tx.send(Err(EnhancementError::InferenceError(format!(
-                    "Failed to load GGUF model: {:?}",
-                    e
-                ))));
-                return;
-            }
-        }
-    };
-
     let threads = if options.threads > 0 {
         options.threads
     } else {
@@ -232,15 +194,65 @@ fn run_worker(
     };
     let n_threads = i32::try_from(threads).unwrap_or(4).max(1);
     let context_size = options.context_size.max(64);
-    let ctx_params = LlamaContextParams::default()
-        .with_n_ctx(NonZeroU32::new(context_size))
-        .with_n_batch(context_size)
-        .with_n_threads(n_threads)
-        .with_n_threads_batch(n_threads)
-        .with_offload_kqv(using_gpu)
-        .with_op_offload(using_gpu);
+    let make_ctx_params = |use_gpu: bool| {
+        LlamaContextParams::default()
+            .with_n_ctx(NonZeroU32::new(context_size))
+            .with_n_batch(context_size)
+            .with_n_threads(n_threads)
+            .with_n_threads_batch(n_threads)
+            .with_offload_kqv(use_gpu)
+            .with_op_offload(use_gpu)
+    };
 
-    let mut ctx = match model.new_context(&backend, ctx_params) {
+    // LlamaModelParams::default() sets n_gpu_layers to -1 (all GPU layers).
+    // Fall back to CPU if either GPU weight load or KV/compute context init fails.
+    let want_gpu = options.gpu_enabled && backend.supports_gpu_offload();
+    if want_gpu {
+        let gpu_params = LlamaModelParams::default();
+        match LlamaModel::load_from_file(&backend, &path, &gpu_params) {
+            Ok(model) => match model.new_context(&backend, make_ctx_params(true)) {
+                Ok(ctx) => {
+                    serve_worker(
+                        &path,
+                        &model,
+                        ctx,
+                        true,
+                        n_threads,
+                        context_size,
+                        &options,
+                        init_tx,
+                        req_rx,
+                    );
+                    return;
+                }
+                Err(ctx_err) => {
+                    eprintln!(
+                        "GPU context init failed for GGUF model ({:?}); falling back to CPU",
+                        ctx_err
+                    );
+                }
+            },
+            Err(gpu_err) => {
+                eprintln!(
+                    "GPU load failed for GGUF model ({:?}); falling back to CPU",
+                    gpu_err
+                );
+            }
+        }
+    }
+
+    let cpu_params = LlamaModelParams::default().with_n_gpu_layers(0);
+    let model = match LlamaModel::load_from_file(&backend, &path, &cpu_params) {
+        Ok(model) => model,
+        Err(e) => {
+            let _ = init_tx.send(Err(EnhancementError::InferenceError(format!(
+                "Failed to load GGUF model: {:?}",
+                e
+            ))));
+            return;
+        }
+    };
+    let ctx = match model.new_context(&backend, make_ctx_params(false)) {
         Ok(ctx) => ctx,
         Err(e) => {
             let _ = init_tx.send(Err(EnhancementError::InferenceError(format!(
@@ -251,6 +263,31 @@ fn run_worker(
         }
     };
 
+    serve_worker(
+        &path,
+        &model,
+        ctx,
+        false,
+        n_threads,
+        context_size,
+        &options,
+        init_tx,
+        req_rx,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn serve_worker(
+    path: &Path,
+    model: &LlamaModel,
+    mut ctx: LlamaContext<'_>,
+    using_gpu: bool,
+    n_threads: i32,
+    context_size: u32,
+    options: &LlamaOptions,
+    init_tx: mpsc::SyncSender<Result<(), EnhancementError>>,
+    req_rx: mpsc::Receiver<WorkerRequest>,
+) {
     let mode = if using_gpu { "GPU mode" } else { "CPU mode" };
     println!(
         "Loaded GGUF model from {} ({}, {} threads)",
@@ -266,7 +303,7 @@ fn run_worker(
 
     if let Some(sys_prompt) = options.warmup_system_prompt.as_deref() {
         warmup_prefix(
-            &model,
+            model,
             &mut ctx,
             &mut batch,
             context_size,
@@ -282,7 +319,7 @@ fn run_worker(
     while let Ok(req) = req_rx.recv() {
         let cancelled = || req.reply.is_closed();
         let result = (|| {
-            let (prefix, suffix) = prompt_parts(&model, &req.system_prompt)?;
+            let (prefix, suffix) = prompt_parts(model, &req.system_prompt)?;
             let vocab = model.vocab();
             let mut prefix_tokens = vocab.tokenize(prefix.as_bytes(), false, true);
             if vocab.should_add_bos() && prefix_tokens.first() != Some(&vocab.bos()) {
@@ -310,11 +347,11 @@ fn run_worker(
                     if trimmed.is_empty() {
                         break;
                     }
-                    let part = fitting_part(&model, trimmed.trim_end(), budget)?;
+                    let part = fitting_part(model, trimmed.trim_end(), budget)?;
                     let mut tokens = model.vocab().tokenize(part.as_bytes(), false, false);
                     tokens.extend_from_slice(&ending);
                     let rewritten = run_inference(
-                        &model,
+                        model,
                         &mut ctx,
                         &mut batch,
                         context_size,

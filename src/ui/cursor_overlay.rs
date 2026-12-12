@@ -301,10 +301,21 @@ struct Bubble {
 }
 
 impl Bubble {
-    /// When the last word and the note have faded in.
+    /// When the last word fade/tint and the note have finished animating.
     fn revealed(&self) -> Instant {
-        let last = self.word_since.iter().copied().max();
-        last.map_or(self.note_since, |w| w.max(self.note_since)) + WORD_FADE
+        let word_dur = if self.replace_since.is_some() {
+            Duration::from_millis(280)
+        } else {
+            WORD_FADE
+        };
+        let words_done = self.word_since.iter().copied().max().map(|w| w + word_dur);
+        let note_done = (!self.note.is_empty()).then_some(self.note_since + WORD_FADE);
+        match (words_done, note_done) {
+            (Some(w), Some(n)) => w.max(n),
+            (Some(w), None) => w,
+            (None, Some(n)) => n,
+            (None, None) => self.note_since + WORD_FADE,
+        }
     }
 }
 
@@ -1268,6 +1279,10 @@ impl CursorOverlay {
             Phase::Notice { since, .. } => Phase::Notice { since, until: now },
             ref other => other.clone(),
         };
+        for output in &mut self.surfaces {
+            output.settled = false;
+            output.window.request_redraw();
+        }
     }
 
     fn set_close_hover(&mut self, hover: bool) {
@@ -1281,16 +1296,66 @@ impl CursorOverlay {
         }
     }
 
-    /// A pinned bubble that finished its entrance draws nothing new until the
-    /// pointer moves over its close button.
+    fn bubble_pos_settled(&self, bubble: &Bubble) -> bool {
+        if self.bubble_at.is_some() {
+            return true;
+        }
+        let (Some((x, y)), Some((cx, cy))) = (self.bubble_pos, self.anchor) else {
+            return true;
+        };
+        let Some(output) = self
+            .surfaces
+            .iter()
+            .find(|s| Some(s.window.id()) == self.active)
+        else {
+            return true;
+        };
+        let sf = output.window.scale_factor() as f32;
+        let width = output.config.width as f32;
+        let (ox, oy) = bubble_origin(cx, cy, bubble.size, sf, width);
+        x.settled(ox, 0.25) && y.settled(oy, 0.25)
+    }
+
+    /// True once a holding bubble finished every entrance animation, so the
+    /// full-screen overlay sleeps until its exit animation starts or input arrives.
     fn still(&self, now: Instant) -> bool {
-        self.bubble_pinned
-            && !self.close_hover
-            && self.drag.is_none()
-            && self
-                .bubble
-                .as_ref()
-                .is_some_and(|b| now >= b.revealed() + Duration::from_secs(1))
+        if self.drag.is_some() {
+            return false;
+        }
+        let bubble_settled = |b: &Bubble| {
+            now >= self.bubble_since + BUBBLE_FADE_IN
+                && now >= b.revealed()
+                && self.bubble_lift.settled(0.0, 0.05)
+                && self.bubble_pos_settled(b)
+        };
+        let tile_settled = || {
+            self.tile_size.settled(TILE_DONE, 0.005)
+                && self.tile_scale.settled(1.0, 0.005)
+                && self.bars.iter().all(|b| b.settled(BAR_REST, 0.005))
+        };
+        match self.phase {
+            Phase::Done { since, until } => {
+                now < until
+                    && now >= since + FLASH
+                    && self
+                        .magic_whoosh_since
+                        .is_none_or(|s| now >= s + MAGIC_WHOOSH)
+                    && self.bubble.as_ref().is_some_and(bubble_settled)
+            }
+            Phase::Notice { since, until } => {
+                now < until
+                    && now >= since + FADE_IN
+                    && tile_settled()
+                    && self.bubble.as_ref().is_some_and(bubble_settled)
+            }
+            Phase::Error { since, until } => {
+                now < until
+                    && now >= since + FLASH
+                    && tile_settled()
+                    && self.bubble.as_ref().is_some_and(bubble_settled)
+            }
+            _ => false,
+        }
     }
 
     fn set_bubble(&mut self, body: String, note: String, error: bool) {
