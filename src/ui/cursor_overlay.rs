@@ -16,6 +16,7 @@ use winit::window::{Window, WindowAttributes, WindowId};
 
 use super::shapes::{
     glass, Shape, ShapeRenderer, Spring, CROSS, FLAT, ICON, INK, INK_2, OUTLINE, PANEL, SILVER_BAR,
+    SPARKLES, WAND,
 };
 use super::text_renderer::{Label, SpansDraw, TextDraw, TextRenderer};
 use crate::config::{AppConfig, CursorBubble, DisplayMode, OutputMode};
@@ -293,6 +294,10 @@ struct Bubble {
     note_since: Instant,
     /// Words of `body` from this index on may still change; they show dimmer.
     dim_from: usize,
+    /// Previous raw transcript dissolving out during a Magic Mode replacement.
+    old_body: Option<String>,
+    /// When the Magic Mode dissolve-and-replace transition began.
+    replace_since: Option<Instant>,
 }
 
 impl Bubble {
@@ -302,6 +307,9 @@ impl Bubble {
         last.map_or(self.note_since, |w| w.max(self.note_since)) + WORD_FADE
     }
 }
+
+/// Duration of the Magic Mode wand whoosh across the preview bubble.
+const MAGIC_WHOOSH: Duration = Duration::from_millis(620);
 
 /// A word of the session text and when the bubble first showed it.
 #[derive(Clone)]
@@ -453,6 +461,8 @@ pub struct CursorOverlay {
     notice_due: Option<Instant>,
     /// Training data capture is on: the tile shows a dot while it records.
     capturing: bool,
+    /// When the Magic Mode wand whoosh started for this session.
+    magic_whoosh_since: Option<Instant>,
     /// Latest transcripts, newest first, for the menu's Recent list.
     recent: std::collections::VecDeque<String>,
     /// The session whose text `recent[0]` holds; a late chunk updates it.
@@ -542,6 +552,7 @@ impl CursorOverlay {
             close_hover: false,
             notice_due: Some(now),
             capturing: config.training_data.enabled,
+            magic_whoosh_since: None,
             recent: std::collections::VecDeque::new(),
             recent_session: None,
             started: now,
@@ -941,6 +952,9 @@ impl CursorOverlay {
                         transcription_seen,
                         last_busy,
                     };
+                    if self.is_polishing() && self.magic_whoosh_since.is_none() {
+                        self.magic_whoosh_since = Some(now);
+                    }
                 }
             }
             Phase::Done { since, until } => {
@@ -975,6 +989,7 @@ impl CursorOverlay {
         // Only live text that arrives after the start belongs to this session.
         self.live_seq = self.handles.delivery.read().live_seq;
         self.live_used = false;
+        self.magic_whoosh_since = None;
         self.bubble_pinned = false;
         self.bubble_at = None;
         self.drag = None;
@@ -1134,6 +1149,21 @@ impl CursorOverlay {
             };
             return;
         }
+        let magic_replace = self.magic_mode_active();
+        let old_body = if magic_replace {
+            self.bubble
+                .as_ref()
+                .map(|b| b.body.clone())
+                .filter(|b| !b.is_empty())
+        } else {
+            None
+        };
+        if magic_replace {
+            // Restart the wand sweep and clear word history so the polished text
+            // cascades in cleanly as the old raw words dissolve out.
+            self.magic_whoosh_since = Some(now);
+            self.shown_words.clear();
+        }
         let (note, error) = match &self.outcome {
             Some(DeliveryOutcome::Pasted) => ("Pasted".to_string(), false),
             Some(DeliveryOutcome::Unverified) | None => ("Paste unverified".to_string(), false),
@@ -1148,12 +1178,29 @@ impl CursorOverlay {
         } else {
             self.set_bubble(shorten(&text, BUBBLE_MAX_CHARS), note, error);
         }
+        if magic_replace {
+            if let Some(bubble) = &mut self.bubble {
+                bubble.old_body = old_body;
+                bubble.replace_since = Some(now);
+                // Delay the new polished words slightly so the old text dissolves first,
+                // then cascade them left-to-right in sync with the wand sweep.
+                let reveal_start = now + Duration::from_millis(150);
+                let count = bubble.word_since.len().max(1);
+                let span = Duration::from_millis(360);
+                let step = span / count as u32;
+                for (i, slot) in bubble.word_since.iter_mut().enumerate() {
+                    *slot = reveal_start + step * i as u32;
+                }
+                bubble.note_since = reveal_start + span + Duration::from_millis(80);
+            }
+        }
         let since = match self.phase {
             Phase::Done { since, .. } => since,
             _ => now,
         };
-        let life = match self.cursor_bubble {
-            CursorBubble::Long => Duration::from_millis((6000 + 60 * words).min(15_000)),
+        let life = match (self.cursor_bubble, magic_replace) {
+            (CursorBubble::Long, _) => Duration::from_millis((6000 + 60 * words).min(15_000)),
+            (_, true) => Duration::from_millis((2600 + 45 * words).min(5500)),
             _ => Duration::from_millis((1200 + 30 * words).min(4000)),
         };
         self.phase = Phase::Done {
@@ -1303,6 +1350,8 @@ impl CursorOverlay {
             word_since,
             note_since: next + Duration::from_millis(100),
             dim_from: usize::MAX,
+            old_body: None,
+            replace_since: None,
         });
     }
 
@@ -2098,6 +2147,7 @@ impl CursorOverlay {
             0.0,
             alpha,
         ));
+        self.add_magic_whoosh(scene, now, bx, by, w, h, sf, alpha);
         scene.bubble_text = Some((bx, by, alpha));
     }
 
@@ -2152,6 +2202,7 @@ impl CursorOverlay {
                     scene.bubble_text = Some((bx, by, text_alpha));
                 }
                 if p == 0.0 {
+                    self.add_magic_whoosh(scene, now, bx, by, w, h, sf, fade_in);
                     self.add_close(scene, bx + w, by, sf, fade_in);
                     if self.bubble_pinned {
                         scene.grab = Some([bx, by, w, h]);
@@ -2190,6 +2241,129 @@ impl CursorOverlay {
         if now <= until {
             self.add_close(scene, bx + w, by, sf, alpha);
         }
+    }
+
+    /// Magic wand sweep + trailing sparkle dust across the preview bubble when
+    /// Magic Mode polishes a transcript.
+    #[allow(clippy::too_many_arguments)]
+    fn add_magic_whoosh(
+        &self,
+        scene: &mut Scene,
+        now: Instant,
+        bx: f32,
+        by: f32,
+        w: f32,
+        h: f32,
+        sf: f32,
+        bubble_alpha: f32,
+    ) {
+        let Some(since) = self.magic_whoosh_since else {
+            return;
+        };
+        let dur = MAGIC_WHOOSH.as_secs_f32();
+        let elapsed = now.saturating_duration_since(since).as_secs_f32();
+        let polishing = self.is_polishing();
+
+        // Once the initial whoosh completes, only keep a calm shimmer if a long
+        // rewrite is still running.
+        if elapsed >= dur {
+            if !polishing {
+                return;
+            }
+            let pulse = 0.55 + 0.45 * ((elapsed - dur) * 5.0).sin();
+            let half = 9.0 * sf * (0.92 + 0.10 * pulse);
+            let cx = bx + w - 20.0 * sf;
+            let cy = by + 18.0 * sf;
+            scene.shapes.push(Shape {
+                rect: [cx - half, cy - half, 2.0 * half, 2.0 * half],
+                color: [0.42, 0.30, 0.92, 0.9 * pulse * bubble_alpha],
+                params: [ICON, SPARKLES, 0.0, 0.18 * ((elapsed - dur) * 3.0).sin()],
+                extra: [0.0; 4],
+            });
+            return;
+        }
+
+        let u = (elapsed / dur).clamp(0.0, 1.0);
+        // Cubic ease-in-out for the sweep across the bubble.
+        let ease = |t: f32| {
+            if t < 0.5 {
+                4.0 * t * t * t
+            } else {
+                1.0 - (-2.0 * t + 2.0).powi(3) * 0.5
+            }
+        };
+        let e = ease(u);
+        let env = smoothstep(0.0, 0.12, u) * (1.0 - smoothstep(0.76, 1.0, u));
+        let start_x = bx + 20.0 * sf;
+        let end_x = (bx + w - 24.0 * sf).max(start_x);
+        let arc_point = |t: f32| {
+            let et = ease(t);
+            let x = start_x + (end_x - start_x) * et;
+            let y = by + h * 0.50 - 9.0 * sf * (std::f32::consts::PI * t).sin();
+            (x, y)
+        };
+        let (wx, wy) = arc_point(u);
+
+        // Soft violet sheen gliding behind the wand across the frosted glass panel.
+        let sheen_w = (36.0 * sf).min(w * 0.40);
+        let sheen_x = (wx - sheen_w * 0.65).clamp(
+            bx + 4.0 * sf,
+            (bx + w - sheen_w - 4.0 * sf).max(bx + 4.0 * sf),
+        );
+        scene.shapes.push(Shape {
+            rect: [sheen_x, by + 3.0 * sf, sheen_w, (h - 6.0 * sf).max(1.0)],
+            color: [0.46, 0.34, 0.96, 0.22 * env * bubble_alpha],
+            params: [PANEL, 12.0 * sf, FLAT, 0.0],
+            extra: [0.0; 4],
+        });
+
+        // Staggered sparkle dust trailing the wand tip (high-contrast violet + amber on light glass).
+        const TRAILS: [(f32, f32, [f32; 3]); 5] = [
+            (0.05, -6.0, [0.44, 0.30, 0.95]),
+            (0.10, 5.5, [0.92, 0.58, 0.08]),
+            (0.15, -4.0, [0.54, 0.38, 0.98]),
+            (0.20, 6.5, [0.90, 0.62, 0.12]),
+            (0.26, -2.5, [0.48, 0.36, 0.96]),
+        ];
+        for (i, (lag, y_bias, rgb)) in TRAILS.iter().enumerate() {
+            let tu = u - lag;
+            if tu <= 0.0 {
+                continue;
+            }
+            let (tx, ty) = arc_point(tu);
+            let age = lag / 0.30;
+            let alpha = (1.0 - age) * env * bubble_alpha;
+            if alpha <= 0.01 {
+                continue;
+            }
+            let half = (9.0 - 0.9 * i as f32) * sf * (1.0 - 0.30 * age);
+            let drift_y = y_bias * sf * (0.4 + age) - 4.0 * sf * age;
+            let spin = 0.35 * (i as f32 + 1.0) * age;
+            scene.shapes.push(Shape {
+                rect: [tx - half, ty + drift_y - half, 2.0 * half, 2.0 * half],
+                color: [rgb[0], rgb[1], rgb[2], alpha],
+                params: [ICON, SPARKLES, 0.0, spin],
+                extra: [0.0; 4],
+            });
+        }
+
+        // Soft glow behind the wand + the wand itself with anticipation/follow-through tilt.
+        let glow_r = 16.0 * sf;
+        scene.shapes.push(Shape {
+            rect: [wx - glow_r, wy - glow_r, 2.0 * glow_r, 2.0 * glow_r],
+            color: [0.52, 0.38, 0.98, 0.24 * env * bubble_alpha],
+            params: [PANEL, glow_r, FLAT, 0.0],
+            extra: [0.0; 4],
+        });
+        let scale = 0.88 + 0.16 * (std::f32::consts::PI * u).sin();
+        let half = 14.0 * sf * scale;
+        let angle = -0.32 + 0.68 * e;
+        scene.shapes.push(Shape {
+            rect: [wx - half, wy - half, 2.0 * half, 2.0 * half],
+            color: [0.36, 0.24, 0.86, env * bubble_alpha],
+            params: [ICON, WAND, 0.0, angle],
+            extra: [0.0; 4],
+        });
     }
 
     /// The close button in the bubble's top right corner (`right`, `top`).
@@ -2413,7 +2587,32 @@ fn same_word(a: &str, b: &str) -> bool {
 }
 
 /// The bubble text as spans whose words fade in at their own times, then the note.
-fn reveal_spans(bubble: &Bubble, now: Instant, alpha: f32, stable_alpha: f32) -> Vec<(&str, [f32; 4])> {
+fn reveal_spans(
+    bubble: &Bubble,
+    now: Instant,
+    alpha: f32,
+    stable_alpha: f32,
+) -> Vec<(&str, [f32; 4])> {
+    let color = |a: f32| [TEXT_COLOR[0], TEXT_COLOR[1], TEXT_COLOR[2], a * alpha];
+
+    // Phase 1 of Magic Mode replacement (0..150 ms): dissolve the old raw words
+    // left-to-right as the wand sweeps over them.
+    if let (Some(old), Some(since)) = (&bubble.old_body, bubble.replace_since) {
+        let elapsed = now.saturating_duration_since(since).as_secs_f32();
+        if elapsed < 0.15 {
+            let count = old.split_inclusive(char::is_whitespace).count().max(1);
+            let step = 0.08 / count as f32;
+            return old
+                .split_inclusive(char::is_whitespace)
+                .enumerate()
+                .map(|(i, word)| {
+                    let out = 1.0 - smoothstep(0.0, 0.07, elapsed - i as f32 * step);
+                    (word, color(LIVE_STABLE_ALPHA * out))
+                })
+                .collect();
+        }
+    }
+
     let fade = WORD_FADE.as_secs_f32();
     let shown = |since: Instant| {
         let t = now.saturating_duration_since(since).as_secs_f32();
@@ -2423,7 +2622,7 @@ fn reveal_spans(bubble: &Bubble, now: Instant, alpha: f32, stable_alpha: f32) ->
             smoothstep(0.0, fade, t)
         }
     };
-    let color = |a: f32| [TEXT_COLOR[0], TEXT_COLOR[1], TEXT_COLOR[2], a * alpha];
+    let magic = bubble.replace_since.is_some();
     let mut spans: Vec<(&str, [f32; 4])> = bubble
         .body
         .split_inclusive(char::is_whitespace)
@@ -2435,7 +2634,22 @@ fn reveal_spans(bubble: &Bubble, now: Instant, alpha: f32, stable_alpha: f32) ->
             } else {
                 stable_alpha
             };
-            (word, color(dim * shown(since)))
+            let s = shown(since);
+            if magic && s > 0.0 {
+                // Brief violet-to-ink tint on newly polished words as they land.
+                let settle = smoothstep(
+                    0.0,
+                    0.28,
+                    now.saturating_duration_since(since).as_secs_f32(),
+                );
+                let tint = 1.0 - settle;
+                let r = TEXT_COLOR[0] + (0.38 - TEXT_COLOR[0]) * tint;
+                let g = TEXT_COLOR[1] + (0.26 - TEXT_COLOR[1]) * tint;
+                let b = TEXT_COLOR[2] + (0.88 - TEXT_COLOR[2]) * tint;
+                (word, [r, g, b, dim * s * alpha])
+            } else {
+                (word, color(dim * s))
+            }
         })
         .collect();
     if !bubble.note.is_empty() {

@@ -45,6 +45,7 @@ pub const TICK: f32 = 7.0;
 pub const MIC: f32 = 8.0;
 pub const WORDS: f32 = 9.0;
 pub const CROSS: f32 = 10.0;
+pub const WAND: f32 = 11.0;
 
 // Text colours of the icon palette.
 pub const INK: [f32; 3] = [0.125, 0.165, 0.224];

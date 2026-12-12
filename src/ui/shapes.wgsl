@@ -227,6 +227,12 @@ fn icon(id: i32, p: vec2<f32>, half_size: vec2<f32>, angle: f32) -> f32 {
             d = segment(s, vec2<f32>(3.0, 3.0), vec2<f32>(15.0, 15.0)) - 1.3;
             d = min(d, segment(s, vec2<f32>(15.0, 3.0), vec2<f32>(3.0, 15.0)) - 1.3);
         }
+        // Magic wand: diagonal shaft with a sparkling tip.
+        case 11: {
+            d = segment(s, vec2<f32>(3.2, 14.8), vec2<f32>(11.2, 6.8)) - 1.05;
+            d = min(d, star(s, vec2<f32>(12.8, 5.2), 3.4));
+            d = min(d, star(s, vec2<f32>(8.0, 4.0), 1.4));
+        }
         default: {}
     }
     return cover(d * k);
