@@ -41,6 +41,11 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.15.0" date="2026-12-12">
+      <description>
+        <p>Added a first-launch setup window with a model speed test and runtime Vulkan GPU/VRAM detection, upgraded Magic Mode to default to Gemma 4 E2B with a decoupled GPU toggle, CPU OOM fallback, prefix caching, background warmup, cancellation, copy-original, and wand bubble animations, cut idle overlay and thread-pool CPU usage, and improved live preview alignment, paste verification, and post-stop audio capture via speechcore 0.5.2.</p>
+      </description>
+    </release>
     <release version="0.14.1" date="2026-12-11">
       <description>
         <p>Fixed ONNX Runtime dynamic linking on CI/Linux builds and automatic desktop-entry registration for AppImage Global Shortcuts on Hyprland.</p>
