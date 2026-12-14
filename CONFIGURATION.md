@@ -325,7 +325,7 @@ Manual mode allows push-to-talk transcription with specialized chunking for long
 #### Chunk Duration (`chunk_duration_seconds`)
 - **Default**: unset. The loaded model sets the length.
 - **Whisper.cpp**, **offline Moonshine** and **Nemotron** target 29 seconds. CTranslate2 reserves room for the last words and silence within its 29-second limit.
-- **Streaming Moonshine** targets 60 seconds. **Granite** targets 30 seconds.
+- **Streaming Moonshine** and **Granite** target 60 seconds.
 - **Parakeet**: 60 seconds. A longer chunk gives the model more context and fewer cut points. Parakeet takes at most 90 seconds in one call.
 - **Effect**: Sonori cuts a chunk at the first pause after this length. If there is no pause, Sonori cuts at the model limit.
 - **Override**: set a value to use it for every model. Sonori reduces it to the limit of the loaded model. Old configs that hold the earlier default 29.0 lose that line, so the model picks the length.

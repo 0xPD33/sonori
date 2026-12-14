@@ -147,7 +147,7 @@
               outputHashes = {
                 "dpi-0.1.2" = "sha256-7DW0eaqJ5S0ixl4aio+cAE8qnq77tT9yzbemJJOGDX0=";
                 "llama-cpp-2-0.1.162" = "sha256-6JFtBXcAgqA9/N98cZ8/ORpIhjr67a5VdR+UUdEE4ds=";
-                "speechcore-0.5.2" = "sha256-lqDMYU1C85SMdY84Qgqy2+/WSTABp6eWUyTl4DxXz9Y=";
+                "speechcore-0.5.3" = "sha256-psUnASkjhWKvoVb+8JXF8hBy6YwhAGcs/m9neeEIIaQ=";
               };
             };
 
