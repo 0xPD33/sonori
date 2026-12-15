@@ -1,8 +1,8 @@
 # =============================================================================
 # Sonori Configuration
 # =============================================================================
-# Most settings have good defaults. See CONFIGURATION.md for detailed docs.
-# Quick examples: Fast (base.en), Balanced (small.en), Quality (large-v3-turbo)
+# You can change almost every setting in the Settings window (`sonori settings`).
+# Most keys have good defaults. See CONFIGURATION.md for every option.
 
 [general_config]
 model = "small.en"                     # Model: tiny, base, small, medium, large-v3-turbo
@@ -33,6 +33,7 @@ max_segment_count = 20
 
 [manual_mode_config]
 max_recording_duration_secs = 600
+silence_stop_secs = 300                # Stop after 5 minutes without speech (0 = off)
 clear_on_new_session = true
 # chunk_duration_seconds = 60.0        # Leave unset to use the model's chunk length
 disable_chunking = false
@@ -42,7 +43,7 @@ disable_chunking = false
 # =============================================================================
 
 [vad_config]
-sensitivity = "Medium"                 # Low, Medium, High
+sensitivity = "Medium"                 # Low, Medium, High, VeryHigh
 hangbefore_frames = 5                  # Frames before confirming speech (1 frame = 10ms)
 hangover_frames = 30                   # Frames after speech ends before cutting
 silence_tolerance_frames = 8           # Silence tolerance during speech
@@ -78,9 +79,7 @@ max_tokens = 0
 enable_cache = false
 decode_interval_ms = 500               # Minimum ms between live streaming decoder updates (Moonshine v2)
 
-[nemotron_options]
-language = "en-US"                     # Locale for lang-ID prompt, or "auto" to detect
-                                       # (e.g. en-US, en-GB, de-DE, fr-FR, es-ES, ja-JP, zh-CN, ...)
+[parakeet_options]
 
 # =============================================================================
 # POST-PROCESSING
@@ -142,6 +141,7 @@ show_in_system_tray = true
 [ui_config]
 display_mode = "Cursor"
 cursor_bubble = "Brief"
+live_text = false                       # Show words while you dictate
 visual_theme = "Focus"                  # Focus, Pulse, Terminal
 spectrogram_skin = "Bars"               # Bars, Waveform, Meter
 font_size = 10.0
@@ -165,3 +165,4 @@ enabled = false                        # Enable to save transcripts on disk
 
 [training_data]
 enabled = false                        # Enable to save dictation audio and text on disk
+dir = "~/.local/share/sonori/training-data"

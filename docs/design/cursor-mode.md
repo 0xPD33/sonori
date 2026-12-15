@@ -81,9 +81,9 @@ functions) and one batch of glyphon labels. Its rows:
 
 - Language: opens a list in place (Auto detect, English, Deutsch, Français,
   Español, and a link to Settings for more).
-- Magic Mode: a switch with a silver knob.
+- Magic Mode: a switch with a silver knob (shown when compiled with `magic-mode`).
 - Output: Paste, Type, or Copy.
-- Model opens a list of six models. A model switch needs a second click,
+- Model opens a list of the presets compiled into the build (up to six models). A model switch needs a second click,
   because it may download the model; the app then reloads the backend.
 - Display: Cursor or Overlay.
 - Recent: opens a list of the last five transcripts, newest first, one line

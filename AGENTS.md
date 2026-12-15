@@ -23,7 +23,8 @@
 - Backend feature builds can be checked with commands like `cargo check --no-default-features --features backend-whisper-cpp`.
 
 ### GPU & Backend-Specific Builds
-- Sonori forwards backend features to `speechcore`: `backend-whisper-cpp`, `backend-ctranslate2`, `backend-moonshine`, and `backend-parakeet`.
+- Sonori forwards backend features to `speechcore`: `backend-granite`, `backend-parakeet`, `backend-moonshine`, `backend-nemotron`, `backend-whisper-cpp`, and opt-in `backend-ctranslate2`.
+- `magic-mode` (default-on) gates `llama-cpp-2` (Magic Mode). Nix also provides `packages.sonori-onnx` with only the four ONNX backends (`--no-default-features --features "backend-granite,backend-parakeet,backend-moonshine,backend-nemotron"`).
 - **Whisper.cpp with Vulkan**: Requires `shaderc` and `vulkan-headers` for shader compilation.
 - **Whisper.cpp with OpenBLAS**: Requires `libopenblas-dev` or equivalent.
 - **CTranslate2 with CUDA**: Requires CUDA toolkit (not currently tested/documented).

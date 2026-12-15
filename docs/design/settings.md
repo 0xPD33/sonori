@@ -30,7 +30,8 @@ has room. The input region covers only the glass, so presses on the shadow
 reach the windows below.
 
 - Sidebar (200 px): the Sonori logo with silver bars, six section buttons with
-  line icons, and the config file path at the bottom.
+  line icons, the installed version (with an update badge when a newer release
+  is available), and the config file path at the bottom.
 - Header: the section title, a one-line subtitle, and a round close button.
 - Content: the rows of the section. The mouse wheel scrolls the content, and a
   thin bar on the right shows the position.
@@ -67,11 +68,13 @@ The window has one theme only.
 | Microphone | Microphone, Input level, Start listening | `audio_processor_config.input_device` (read-only), live level, `vad_config.sensitivity` |
 | Look | Cursor and Overlay cards; Text bubble and Words while you speak (Cursor); Theme, Sound picture, Position, Text size, Recording dot, Typewriter effect, Clear on a new recording, Frame sync, Frame-rate cap (Overlay) | `ui_config.display_mode`, `ui_config.cursor_bubble`, `ui_config.live_text`, `ui_config.*`, `display_config.*`, `manual_mode_config.clear_on_new_session` |
 | Words | Vocabulary chips, Replacements ("heard → meant") | `whisper_cpp_options.initial_prompt`, `post_process_config.replacements` |
-| Advanced | Clean-up rules, Magic Mode model, Keep a history, Save dictations for training, Config file, Tray icon, Commands | `post_process_config.*`, `enhancement_config.enabled`, `history_config.enabled`, `training_data.enabled`, `window_behavior_config.show_in_system_tray` |
+| Advanced | Clean-up rules, Magic Mode model, Keep a history, Save dictations for training, Config file, Version, Tray icon, Commands | `post_process_config.*`, `enhancement_config.enabled`, `history_config.enabled`, `training_data.enabled`, GitHub release check, `window_behavior_config.show_in_system_tray` |
 
 The model cards use the quick menu presets in `src/ui/cursor_overlay/menu.rs`.
-They include Granite 5.0, Parakeet v2 and v3, Moonshine v2, Nemotron 3.5 and Whisper turbo.
+They include Granite 5.0, Parakeet v2 and v3, Moonshine v2, Nemotron 3.5 and Whisper turbo,
+filtered to the backends compiled into the build.
 When the configured model is not a preset, a line under the cards names it.
+When the build omits the `magic-mode` feature, General shows "Not in this build" for Magic Mode and Advanced omits the Magic Mode group.
 
 The Select for Model lists every model of the backend. Moonshine, Parakeet v2,
 and models whose name ends in `.en` understand English only. For them,

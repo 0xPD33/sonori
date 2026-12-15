@@ -15,7 +15,7 @@ The code has two layers:
 Keep reusable speech code in speechcore. Keep app and desktop code in Sonori.
 
 The design documents in `docs/design/` describe single features in depth:
-`cursor-mode.md`, `settings.md`, and `magic-mode.md`.
+`cursor-mode.md` and `settings.md`.
 
 ## Pipeline
 
@@ -68,11 +68,14 @@ speechcore selects the backend from `speechcore::BackendConfig`:
 
 | Backend | Runtime | Model format |
 |---|---|---|
-| Whisper.cpp (default) | whisper-rs, Vulkan or CPU | one GGML `.bin` file |
-| CTranslate2 | ct2rs, CUDA or CPU | converted model directory |
-| Moonshine | ONNX Runtime | ONNX directory |
+| Granite | ONNX Runtime | ONNX directory |
 | Parakeet | ONNX Runtime | split ONNX directory |
+| Moonshine | ONNX Runtime | ONNX directory |
 | Nemotron | ONNX Runtime | int4 ONNX export |
+| Whisper.cpp (default) | whisper-rs, Vulkan or CPU | one GGML `.bin` file |
+| CTranslate2 (opt-in) | ct2rs, CPU | converted model directory |
+
+Cargo features gate each STT backend and Magic Mode (`magic-mode`, enabled by default). The Nix package `sonori-onnx` enables only the four ONNX backends and omits `whisper.cpp` and `llama.cpp`.
 
 speechcore downloads missing models to `~/.cache/speechcore/models`.
 `SPEECHCORE_MODEL_DIR` overrides that folder. A `BackendManager` runs every
@@ -189,10 +192,11 @@ The UI does not draw frames while nothing changes. `about_to_wait` in
 | `ipc.rs` | The control socket and the `sonori` subcommands |
 | `system_tray.rs` | StatusNotifierItem tray icon and menu |
 | `doctor.rs` | `sonori doctor`: checks protocols, portals, helpers, the GPU, and microphones |
+| `hardware.rs` | Shared CPU/GPU probe (via `llama_cpp_2` when `magic-mode` is enabled, else `wgpu`) and VRAM budgeting |
 | `sound_player.rs`, `sound_generator.rs` | Sound cues for recording and session events |
 | `transcript_writer.rs` | Appends transcripts to the history file |
 | `training_data.rs` | Saves session audio and a NeMo manifest line for each dictation |
-| `enhancement/` | Magic Mode: a local llama.cpp model rewrites the transcript |
+| `enhancement/` | Magic Mode: a local llama.cpp model rewrites the transcript (gated by `magic-mode`) |
 
 ### UI (`src/ui/`)
 
@@ -205,6 +209,8 @@ The UI does not draw frames while nothing changes. `about_to_wait` in
 | `settings_window.rs` | The Settings window: state, input, and config changes |
 | `settings_window/model.rs` | What each Settings control reads and writes |
 | `settings_window/view.rs` | Layout, drawing, and hit tests of Settings |
+| `settings_window/setup.rs` | First-run setup flow and local model speed test |
+| `settings_window/update.rs` | Non-blocking GitHub Releases version check |
 | `shapes.rs`, `shapes.wgsl` | Signed-distance shapes for cursor mode and Settings |
 | `text_renderer.rs` | Text through Glyphon |
 | `window.rs` | The overlay window: state, frame order, redraw policy |
@@ -258,6 +264,6 @@ The README lists which compositor supports which protocol.
 
 ## Desktop integration reference
 
-- App ID for the XDG desktop portals: `dev.paddy.sonori`
-- Desktop file: `/home/paddy/.local/share/applications/dev.paddy.sonori.desktop`
-- Release binary (Exec in the desktop file): `/home/paddy/dev/rust/flashscribe/target/release/sonori`
+- App ID for the XDG desktop portals: `dev.sonori`
+- Desktop file: `desktop/dev.sonori.desktop` (installed to `~/.local/share/applications/dev.sonori.desktop` or `/usr/share/applications/dev.sonori.desktop`)
+- AppStream metadata: `desktop/dev.sonori.metainfo.xml`

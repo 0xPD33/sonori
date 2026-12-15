@@ -40,10 +40,10 @@ cargo install git-cliff  # For automatic changelog generation
 ## What Happens Next
 
 When the tag is pushed to GitHub, the `.github/workflows/release.yml` workflow automatically:
-- Builds the release binary, the tarball, and the AppImage
+- Builds the release binary, tarball, AppImage (with `.zsync`), `.deb`, and `.rpm` packages
 - Generates a changelog from commits using git-cliff
-- Runs both artifacts with `--help` on Ubuntu, Debian, Fedora, and Arch containers
-- Creates a GitHub release with artifacts and formatted release notes, only if every smoke test passes
+- Smoke-tests every artifact (AppImage, tarball, `.deb`, `.rpm`, plus desktop/AppStream validation) on Ubuntu, Debian, Fedora, and Arch containers
+- Creates a GitHub release with artifacts and formatted release notes only if every smoke test passes
 
 ## Configuration
 
@@ -55,7 +55,7 @@ publish = false          # Don't publish to crates.io
 push = true             # Push automatically
 sign-tag = false        # No GPG signing
 tag-message = "Release {{version}}"
-pre-release-commit-message = "chore: Release sonori version {{version}}"
+pre-release-commit-message = "chore: release sonori version {{version}}"
 ```
 
 ## Preview Mode

@@ -4,8 +4,8 @@ This directory contains files for integrating Sonori with your Linux desktop env
 
 ## Contents
 
-- **sonori.desktop** - Desktop entry file for application menus (KDE, GNOME, etc.)
-- **com.github.0xPD33.sonori.metainfo.xml** - AppStream metadata for software centers (Discover, GNOME Software)
+- **dev.sonori.desktop** - Desktop entry file for application menus (KDE, GNOME, etc.)
+- **dev.sonori.metainfo.xml** - AppStream metadata for software centers (Discover, GNOME Software)
 - **icons/** - Application icons in hicolor theme hierarchy
 
 ## Installation
@@ -36,11 +36,11 @@ If you prefer manual installation or need to customize paths:
 ```bash
 # Install desktop file
 mkdir -p ~/.local/share/applications
-install -m 644 desktop/sonori.desktop ~/.local/share/applications/
+install -m 644 desktop/dev.sonori.desktop ~/.local/share/applications/
 
 # Install AppStream metadata
 mkdir -p ~/.local/share/metainfo
-install -m 644 desktop/com.github.0xPD33.sonori.metainfo.xml ~/.local/share/metainfo/
+install -m 644 desktop/dev.sonori.metainfo.xml ~/.local/share/metainfo/
 
 # Install icon
 mkdir -p ~/.local/share/icons/hicolor/scalable/apps
@@ -55,10 +55,10 @@ gtk-update-icon-cache -f -t ~/.local/share/icons/hicolor
 
 ```bash
 # Install desktop file
-sudo install -m 644 desktop/sonori.desktop /usr/share/applications/
+sudo install -m 644 desktop/dev.sonori.desktop /usr/share/applications/
 
 # Install AppStream metadata
-sudo install -m 644 desktop/com.github.0xPD33.sonori.metainfo.xml /usr/share/metainfo/
+sudo install -m 644 desktop/dev.sonori.metainfo.xml /usr/share/metainfo/
 
 # Install icon
 sudo mkdir -p /usr/share/icons/hicolor/scalable/apps
@@ -101,7 +101,7 @@ To add screenshots to the AppStream metadata:
 
 1. Take screenshots of Sonori in action
 2. Upload them to your repository (e.g., `docs/screenshots/`)
-3. Edit `com.github.0xPD33.sonori.metainfo.xml` and uncomment/update the `<image>` tags
+3. Edit `dev.sonori.metainfo.xml` and uncomment/update the `<image>` tags
 
 ## Verifying Installation
 
@@ -109,10 +109,10 @@ After installation, verify everything works:
 
 ```bash
 # Check desktop file is recognized
-desktop-file-validate ~/.local/share/applications/sonori.desktop
+desktop-file-validate ~/.local/share/applications/dev.sonori.desktop
 
 # Check AppStream metadata
-appstreamcli validate ~/.local/share/metainfo/com.github.0xPD33.sonori.metainfo.xml
+appstreamcli validate ~/.local/share/metainfo/dev.sonori.metainfo.xml
 
 # Search for Sonori in your application menu
 # It should appear under Audio/Video or Utilities categories
@@ -122,8 +122,8 @@ appstreamcli validate ~/.local/share/metainfo/com.github.0xPD33.sonori.metainfo.
 
 **User installation:**
 ```bash
-rm ~/.local/share/applications/sonori.desktop
-rm ~/.local/share/metainfo/com.github.0xPD33.sonori.metainfo.xml
+rm ~/.local/share/applications/dev.sonori.desktop
+rm ~/.local/share/metainfo/dev.sonori.metainfo.xml
 rm ~/.local/share/icons/hicolor/scalable/apps/sonori.svg
 update-desktop-database ~/.local/share/applications
 gtk-update-icon-cache -f -t ~/.local/share/icons/hicolor
@@ -131,8 +131,8 @@ gtk-update-icon-cache -f -t ~/.local/share/icons/hicolor
 
 **System installation:**
 ```bash
-sudo rm /usr/share/applications/sonori.desktop
-sudo rm /usr/share/metainfo/com.github.0xPD33.sonori.metainfo.xml
+sudo rm /usr/share/applications/dev.sonori.desktop
+sudo rm /usr/share/metainfo/dev.sonori.metainfo.xml
 sudo rm /usr/share/icons/hicolor/scalable/apps/sonori.svg
 sudo update-desktop-database /usr/share/applications
 sudo gtk-update-icon-cache -f -t /usr/share/icons/hicolor
@@ -152,7 +152,7 @@ sudo gtk-update-icon-cache -f -t /usr/share/icons/hicolor
 
 **Desktop file validation errors:**
 ```bash
-desktop-file-validate desktop/sonori.desktop
+desktop-file-validate desktop/dev.sonori.desktop
 ```
 
 ## For Package Maintainers

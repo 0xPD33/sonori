@@ -28,7 +28,7 @@ Real-time or on-demand transcription, entirely on your device.
 
 ### Core
 - **Local AI Processing** - All transcription happens on your device, no cloud services required
-- **Multi-Backend Support** - Choose between CTranslate2, Whisper.cpp, Moonshine, Parakeet TDT, Nemotron 3.5 ASR and Granite.
+- **Multi-Backend Support** - Choose between Granite 5.0, Parakeet TDT, Moonshine v2, Nemotron 3.5 ASR, and Whisper.cpp (plus opt-in CTranslate2)
 - **Shared STT Runtime** - Speech capture, VAD, model downloads, and backend inference are provided by the reusable [`speechcore`](https://crates.io/crates/speechcore) crate ([source](https://github.com/0xPD33/speechcore)), maintained as a separate dependency and pulled in automatically when building
 - **Dual Transcription Modes** - Real-time continuous transcription or manual on-demand sessions
 - **Voice Activity Detection** - Uses Silero VAD for accurate speech detection
@@ -38,7 +38,7 @@ Real-time or on-demand transcription, entirely on your device.
 - **Cursor Mode** (default) - A small glass tile follows your pointer while you dictate, and a bubble shows the text. A bubble for a failed paste stays until you close it, and you can drag it aside
 - **Quick Menu** - Hold the hotkey (or run `sonori menu`) for language, Magic Mode, output, model, display, and your last five dictations
 - **Model Picker** - Choose from six presets including Granite 5.0, Parakeet v2 and v3, Moonshine v2, Nemotron 3.5 and Whisper turbo.
-- **Settings Window** - `sonori settings` or the tray opens every option; `sonori settings speech` opens one section
+- **Settings Window** - `sonori settings` or the tray opens every option; `sonori settings speech` opens one section. Shows the installed version and checks GitHub Releases for updates
 - **Transparent Overlay** - A fixed panel at the bottom of the screen with a spectrogram and typewriter text; used in real-time mode and on X11, or set `display_mode = "Overlay"`
 - **CLI Mode** - Run without GUI using `--cli` flag for headless/terminal usage
 - **System Tray Integration** - Quick access with window control and status display
@@ -52,7 +52,7 @@ Real-time or on-demand transcription, entirely on your device.
 </table>
 
 ### Optional Features
-- **GPU Acceleration** - Vulkan-based rendering; Whisper.cpp Vulkan acceleration; ONNX Runtime GPU acceleration for Moonshine, Parakeet TDT, and Nemotron 3.5 ASR backends
+- **GPU Acceleration** - Vulkan rendering, Whisper.cpp Vulkan, Magic Mode (`llama.cpp`) Vulkan, and optional ONNX Runtime CUDA/TensorRT (`ort-cuda`, `ort-tensorrt`) for Granite, Parakeet, Moonshine, and Nemotron
 - **Global Shortcuts** - System-wide hotkeys via XDG Desktop Portal (e.g., Super+\ to toggle recording)
 - **Auto-Paste** - Pastes into the focused app with the right shortcut (Ctrl+Shift+V in terminals, Ctrl+V elsewhere), notices when no app took the paste, and restores your clipboard afterwards
 - **Type Mode** - Inserts the text through the input method protocol on niri and Sway: no clipboard and no key events
@@ -106,21 +106,33 @@ Sonori keeps no dictation on disk unless you turn on the history or the training
 
 ## Installation
 
-Prebuilt files are on the [Releases page](https://github.com/0xPD33/sonori/releases/latest). Before each release, CI starts both of them on Ubuntu 24.04, Debian stable, Fedora, and Arch.
+Prebuilt files are on the [Releases page](https://github.com/0xPD33/sonori/releases/latest). Before each release, CI smoke-tests the AppImage, tarball, `.deb`, and `.rpm` packages on Ubuntu 24.04, Debian, Fedora, and Arch.
 
-They bring ONNX Runtime, PortAudio, OpenSSL 3, and JACK with them. Your system must supply:
+Portable bundles include ONNX Runtime, PortAudio, OpenSSL 3, and JACK. Your system supplies:
 - a Vulkan driver for your GPU and the Vulkan loader (`libvulkan1`, `vulkan-loader`, or `vulkan-icd-loader`)
-- ALSA (`libasound2t64`, `alsa-lib`), which every desktop install has
+- ALSA (`libasound2t64`, `alsa-lib`), which every desktop install includes
 - `wl-clipboard`, and `wtype` or `dotool`, for copy and auto-paste
 
-### AppImage (Recommended)
+### AppImage (Universal Linux)
 
 ```bash
 chmod +x Sonori-*-x86_64.AppImage
 ./Sonori-*-x86_64.AppImage
 ```
 
-An AppImage mounts itself with FUSE 2 (`libfuse2t64` on Debian/Ubuntu, `fuse-libs` on Fedora, `fuse2` on Arch). Without it, start the AppImage with `--appimage-extract-and-run`.
+The AppImage uses a static FUSE3 runtime and ships `.zsync` files for delta updates. If FUSE is unavailable, start it with `--appimage-extract-and-run`.
+
+### Debian / Ubuntu (`.deb`)
+
+```bash
+sudo apt install ./sonori_*_amd64.deb
+```
+
+### Fedora / RHEL (`.rpm`)
+
+```bash
+sudo dnf install ./sonori-*-1.x86_64.rpm
+```
 
 ### Release Tarball
 
@@ -139,13 +151,17 @@ nix run github:0xPD33/sonori
 
 # Install to profile
 nix profile add github:0xPD33/sonori
+
+# Fast ONNX-only build (Granite, Parakeet, Moonshine, Nemotron; no whisper.cpp or Magic Mode)
+nix run github:0xPD33/sonori#sonori-onnx
 ```
 
 Or add to your flake:
 ```nix
 {
   inputs.sonori.url = "github:0xPD33/sonori";
-  # Then add: inputs.sonori.packages.${system}.default
+  # Full build: inputs.sonori.packages.${system}.default
+  # ONNX-only build: inputs.sonori.packages.${system}.sonori-onnx
 }
 ```
 
@@ -165,6 +181,15 @@ export $(scripts/install-deps.sh --env)
 cargo build --release
 ./target/release/sonori
 ```
+
+For a faster ONNX-only build without Whisper.cpp or Magic Mode (`llama.cpp`):
+```bash
+cargo build --release --no-default-features --features "backend-granite,backend-parakeet,backend-moonshine,backend-nemotron"
+```
+
+**Cargo feature flags:**
+- **Default:** `backend-granite`, `backend-parakeet`, `backend-moonshine`, `backend-nemotron`, `backend-whisper-cpp`, `magic-mode`
+- **Opt-in:** `backend-ctranslate2` (requires CTranslate2 and SentencePiece), `ort-cuda`, `ort-tensorrt`
 
 CI builds with this script on Ubuntu 24.04, Debian stable, Fedora, and Arch, and repeats the build every week. On other distros, install the equivalents of the packages that the script lists.
 
@@ -262,17 +287,21 @@ binds {
 
 ## Configuration
 
-Sonori uses `config.toml` for configuration. Existing configurations and CLI launches skip setup. The CLI defaults to Whisper.cpp.
+You do not need to edit a file to configure Sonori. Four methods keep your settings in sync:
 
-**Quick Setup:** Choose a preset from the [Configuration Guide](./CONFIGURATION.md):
-- **Fast & Lightweight** - Good for older computers
-- **Balanced Performance** - Recommended for most users
-- **High Quality** - For powerful computers with GPU
-- **Real-Time** - Live transcription as you speak
-- **Multilingual** - For non-English languages
-- **Moonshine** - ONNX-based backend with fast real-time performance
-- **Parakeet TDT** - NVIDIA NeMo model via sherpa-onnx, multilingual or English-only
-- **Nemotron 3.5 ASR** - NVIDIA streaming model (cache-aware FastConformer + RNNT); NVIDIA names 15 languages as ready for transcription
+1. **First-run setup** - On the first GUI launch, choose English or Auto detect, pick a model, and run an optional local speed test. Sonori picks CPU or GPU defaults for your hardware.
+2. **Settings window** - Open with `sonori settings`, the tray icon, or **More settings…** in the quick menu. Covers General, Speech, Microphone, Look, Words (vocabulary and replacements), and Advanced. Every change saves immediately and applies live when possible.
+3. **Quick menu** - Hold the hotkey or run `sonori menu` to switch Language, Magic Mode, Output mode, Model, Display mode, or paste one of your last five dictations.
+4. **Config file (`~/.config/sonori/config.toml`)** - Full TOML reference for dotfiles, scripting, and file-only options (microphone device, custom Magic Mode model or prompt, custom history/training paths, and fine VAD timings). Set `SONORI_CONFIG_PATH` to use another path.
+
+Existing configurations and CLI launches skip first-run setup. Without a config file, CLI mode defaults to Whisper.cpp (or Granite 5.0 in `sonori-onnx`).
+
+See the [Configuration Guide](./CONFIGURATION.md) for every Settings section, model option, and `config.toml` key:
+- **Granite 5.0** - Fast CPU-friendly ONNX model, 7 languages
+- **Parakeet TDT** - NVIDIA NeMo ONNX model: v2 (English-only, highest English accuracy) and v3 (25 European languages)
+- **Moonshine v2** - Low-latency streaming ONNX backend (English, plus German/Spanish/Japanese variants)
+- **Nemotron 3.5 ASR** - Streaming ONNX model (15 languages, including Japanese, Korean, Hindi, and Arabic)
+- **Whisper.cpp** - GGML models (99 languages, optional Vulkan GPU acceleration)
 
 ## Troubleshooting
 
@@ -308,11 +337,21 @@ Required for UI rendering and optional GPU-accelerated transcription.
 - Puts the text in the clipboard, then sends the paste shortcut. `paste_shortcut = "auto"` (the default) asks niri, Sway, or Hyprland which app has focus: terminals get Ctrl+Shift+V, other apps Ctrl+V. `ctrl_shift_v` or `ctrl_v` forces one shortcut
 - With `zwlr_data_control_v1` (every compositor but GNOME), Sonori sees whether an app read the paste. If none did, the bubble says "Not pasted — it is in the clipboard". After a good paste, Sonori restores your old clipboard
 - A portal paste that fails falls back to wtype/dotool; if every method fails, the bubble says "Copied, paste failed" and the text stays on the clipboard
-- `output_mode` (Settings → Behavior → Output) picks `Paste`, `Type` (inserts the text through the input method protocol on niri and Sway, else wtype/dotool types it; the clipboard stays untouched) or `Clipboard` (copy only)
+- `output_mode` (Settings → General → Output) picks `Paste`, `Type` (inserts the text through the input method protocol on niri and Sway, else wtype/dotool types it; the clipboard stays untouched) or `Clipboard` (copy only)
 
 ### Model Issues
 
-**Automatic conversion fails:**
+**Long dictations:** Sonori cuts a long manual recording at the first pause after `chunk_duration_seconds` (in `[manual_mode_config]`) and transcribes each part while you speak. Whisper's 448-token limit can still truncate very dense speech in one part; a lower `chunk_duration_seconds` (15-25) helps.
+
+**Granite 5.0:** Auto-downloads its ONNX files into `~/.cache/speechcore/models/`. Runs fast on CPU and supports 7 languages.
+
+**Parakeet TDT:** Uses INT8 split ONNX models (auto-downloaded from Hugging Face into `~/.cache/speechcore/models/`). Choose `parakeet-tdt-0.6b-v2` for English or `parakeet-tdt-0.6b-v3` for 25 European languages.
+
+**Moonshine:** Auto-downloads ONNX models. Streaming v2 models (`streaming-small`, `streaming-medium`, `streaming-tiny`) live-update while you speak. For legacy merged models (`tiny`, `base`), if you see decoder input errors, set `[moonshine_options].enable_cache = false` and retry.
+
+**Nemotron 3.5 ASR:** Uses split INT4 ONNX models auto-downloaded from Hugging Face. Reads `general_config.language` (for example `de`, `de-DE`, or `auto`).
+
+**Opt-in CTranslate2 conversion (`--features backend-ctranslate2`):** If automatic conversion fails:
 ```bash
 # NixOS
 nix-shell model-conversion/shell.nix
@@ -322,14 +361,6 @@ ct2-transformers-converter --model your-model --output_dir ~/.cache/speechcore/m
 pip install -U ctranslate2 huggingface_hub torch transformers
 ct2-transformers-converter --model your-model --output_dir ~/.cache/speechcore/models/your-model-ct2 --copy_files preprocessor_config.json tokenizer.json
 ```
-
-**Long dictations:** Sonori cuts a long manual recording at the first pause after `chunk_duration_seconds` (in `[manual_mode_config]`) and transcribes each part while you speak. Whisper's 448-token limit can still truncate very dense speech in one part; a lower `chunk_duration_seconds` (15-25) helps.
-
-**Moonshine model layout:** Moonshine uses ONNX merged models (auto-downloaded) and expects a model name like `tiny` or `base`. If you see decoder input errors, set `[moonshine_options].enable_cache = false` and retry.
-
-**Parakeet model layout:** Parakeet uses INT8 split ONNX models via sherpa-onnx (auto-downloaded from HuggingFace). STT models are stored under `~/.cache/speechcore/models/` by default.
-
-**Nemotron model layout:** Nemotron 3.5 ASR uses split ONNX models (encoder/decoder/joint, int4) auto-downloaded from HuggingFace. It uses the language from `general_config.language`, for example `de` or `de-DE`, or `auto`.
 
 ## Known Issues
 
