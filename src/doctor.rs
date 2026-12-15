@@ -419,17 +419,18 @@ fn gpu(report: &mut Report) {
         );
     } else {
         for dev in &hw.gpus {
-            report.item(
-                Level::Info,
-                &format!("Compute ({})", dev.backend),
+            let summary = if dev.vram_total_bytes > 0 {
                 format!(
                     "{} — {} total, {} free ({:?})",
                     dev.name,
                     crate::hardware::format_gib(dev.vram_total_bytes),
                     crate::hardware::format_gib(dev.vram_free_bytes),
                     dev.kind,
-                ),
-            );
+                )
+            } else {
+                format!("{} ({:?})", dev.name, dev.kind)
+            };
+            report.item(Level::Info, &format!("Compute ({})", dev.backend), summary);
         }
     }
 }

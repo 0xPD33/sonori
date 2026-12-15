@@ -378,15 +378,20 @@ impl IpcServer {
             IpcCommand::PasteLast => {
                 self.send_app(AppCommand::PasteLast, "Pasting last transcript")
             }
-            IpcCommand::ToggleMagic => match self.magic_mode.as_ref().map(|m| m.state()) {
-                None => IpcResponse::error("Enable Magic Mode in Advanced and restart"),
-                Some("not configured") => {
-                    IpcResponse::error("Set enhancement_config.model in config.toml and restart")
+            IpcCommand::ToggleMagic => {
+                if !crate::enhancement::COMPILED {
+                    IpcResponse::error("Magic Mode is not included in this build")
+                } else {
+                    match self.magic_mode.as_ref().map(|m| m.state()) {
+                        None => IpcResponse::error("Enable Magic Mode in Advanced and restart"),
+                        Some("not configured") => IpcResponse::error(
+                            "Set enhancement_config.model in config.toml and restart",
+                        ),
+                        Some(_) => self
+                            .send_app(AppCommand::ToggleMagicMode, "Magic Mode toggle requested"),
+                    }
                 }
-                Some(_) => {
-                    self.send_app(AppCommand::ToggleMagicMode, "Magic Mode toggle requested")
-                }
-            },
+            }
             IpcCommand::Language { code } => {
                 let message = format!("Language set to {code}");
                 self.send_app(AppCommand::SetLanguage(code), message)

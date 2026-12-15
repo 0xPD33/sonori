@@ -249,16 +249,19 @@ async fn main() -> anyhow::Result<()> {
         waker: menu.waker().clone(),
     });
     let magic_mode_enabled = Arc::new(AtomicBool::new(
-        app_config.enhancement_config.enabled && app_config.enhancement_config.active,
+        sonori::enhancement::COMPILED
+            && app_config.enhancement_config.enabled
+            && app_config.enhancement_config.active,
     ));
-    let magic_mode_enhancer = if app_config.enhancement_config.enabled {
-        Some(Arc::new(sonori::enhancement::MagicModeEnhancer::new(
-            &app_config,
-            magic_mode_enabled.clone(),
-        )))
-    } else {
-        None
-    };
+    let magic_mode_enhancer =
+        if sonori::enhancement::COMPILED && app_config.enhancement_config.enabled {
+            Some(Arc::new(sonori::enhancement::MagicModeEnhancer::new(
+                &app_config,
+                magic_mode_enabled.clone(),
+            )))
+        } else {
+            None
+        };
 
     let speech_config: SpeechConfig = app_config.clone().into();
     let mut transcriber =
@@ -1259,6 +1262,12 @@ async fn handle_app_commands(
                 }
             }
             AppCommand::ToggleMagicMode => {
+                if !sonori::enhancement::COMPILED {
+                    status
+                        .write()
+                        .report_error("Magic Mode is not included in this build");
+                    continue;
+                }
                 let Some(enhancer) = magic_mode_enhancer.as_ref() else {
                     status
                         .write()

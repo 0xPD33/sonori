@@ -46,10 +46,28 @@ pub struct GeneralConfig {
     pub transcription_mode: String,
 }
 
+fn default_backend_and_model() -> (BackendType, &'static str) {
+    if cfg!(feature = "backend-whisper-cpp") {
+        (BackendType::WhisperCpp, "small.en")
+    } else if cfg!(feature = "backend-granite") {
+        (BackendType::Granite, "granite-speech-5.0-470m-turboctc")
+    } else if cfg!(feature = "backend-parakeet") {
+        (BackendType::Parakeet, "parakeet-tdt-0.6b-v3")
+    } else if cfg!(feature = "backend-moonshine") {
+        (BackendType::Moonshine, "streaming-small")
+    } else if cfg!(feature = "backend-nemotron") {
+        (BackendType::Nemotron, "nemotron-3.5-asr-streaming-0.6b")
+    } else if cfg!(feature = "backend-ctranslate2") {
+        (BackendType::CTranslate2, "small.en")
+    } else {
+        (BackendType::WhisperCpp, "small.en")
+    }
+}
+
 impl Default for GeneralConfig {
     fn default() -> Self {
         Self {
-            model: "small.en".to_string(),
+            model: default_backend_and_model().1.to_string(),
             language: "en".to_string(),
             transcription_mode: "manual".to_string(),
         }
@@ -442,7 +460,7 @@ pub struct AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         let backend_config = BackendConfig {
-            backend: BackendType::WhisperCpp,
+            backend: default_backend_and_model().0,
             ..BackendConfig::default()
         };
 
@@ -1037,6 +1055,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "backend-whisper-cpp")]
     #[test]
     fn default_backend_is_whisper_cpp() {
         let config = AppConfig::default();

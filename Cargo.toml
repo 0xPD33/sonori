@@ -32,7 +32,7 @@ xkbcommon = { version = "0.7", features = ["wayland"] }
 image = "0.25.5"
 chrono = "0.4.35"
 num_cpus = "1.16"
-llama-cpp-2 = { git = "https://github.com/utilityai/llama-cpp-rs", rev = "7c1275ba", features = ["vulkan"] }
+llama-cpp-2 = { git = "https://github.com/utilityai/llama-cpp-rs", rev = "7c1275ba", features = ["vulkan"], optional = true }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 
 [lints.clippy]
@@ -43,13 +43,15 @@ too_many_arguments = "allow"
 
 [features]
 default = [
-    "backend-ctranslate2",
     "backend-moonshine",
     "backend-parakeet",
     "backend-nemotron",
     "backend-granite",
     "backend-whisper-cpp",
+    "magic-mode",
 ]
+# Local LLM text enhancement ("Magic Mode") via llama.cpp
+magic-mode = ["dep:llama-cpp-2"]
 # Enable runtime CPU feature detection
 std = ["std_detect", "speechcore/std"]
 std_detect = []
@@ -72,7 +74,6 @@ ort-tensorrt = ["speechcore/ort-tensorrt"]
 
 [profile.release]
 lto = "thin"
-codegen-units = 1
 strip = "symbols"
 
 [package.metadata.release]

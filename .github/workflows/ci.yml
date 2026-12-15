@@ -14,6 +14,8 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-24.04
+    env:
+      RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
 
     steps:
       - name: Checkout code
@@ -36,12 +38,16 @@ jobs:
         run: |
           scripts/install-deps.sh
           scripts/install-deps.sh --env >> "$GITHUB_ENV"
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends mold
 
       - name: Format
         run: cargo fmt --all -- --check
 
       - name: Lint
         run: cargo clippy --all-targets -- -D warnings
+
+      - name: Lint (ONNX-only profile)
+        run: cargo clippy --no-default-features --features "backend-granite,backend-parakeet,backend-moonshine,backend-nemotron" --all-targets -- -D warnings
 
       - name: Test
         run: cargo test

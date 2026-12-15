@@ -36,7 +36,7 @@ jobs:
           bash scripts/install-deps.sh
           bash scripts/install-deps.sh --env >> "$GITHUB_ENV"
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            patchelf file zsync desktop-file-utils
+            patchelf file zsync desktop-file-utils mold
 
           # Debian 12 ships Vulkan 1.3.239 headers, while ggml-vulkan needs VK_EXT_layer_settings (>= 1.3.268).
           # Replace only compile-time headers with Khronos 1.3.275 to match Ubuntu 24.04.
@@ -61,18 +61,24 @@ jobs:
         with:
           path: ~/.cargo/registry
           key: debian-bookworm-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            debian-bookworm-cargo-registry-
 
       - name: Cache cargo index
         uses: actions/cache@v4
         with:
           path: ~/.cargo/git
           key: debian-bookworm-cargo-git-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            debian-bookworm-cargo-git-
 
       - name: Cache cargo build
         uses: actions/cache@v4
         with:
           path: target
           key: debian-bookworm-cargo-target-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            debian-bookworm-cargo-target-
 
       - name: Install release packaging tools
         run: |
@@ -104,6 +110,7 @@ jobs:
         env:
           # Disable runner-specific CPU flags in whisper.cpp so release binaries stay portable.
           GGML_NATIVE: "OFF"
+          RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
         run: cargo build --release --locked --verbose
 
       - name: Extract version

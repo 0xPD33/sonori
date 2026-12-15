@@ -29,7 +29,8 @@ pub(crate) struct Preset {
 /// Mean English WER on the Open ASR leaderboard: Parakeet 6.05 (v2) and 6.32
 /// (v3), Whisper large-v3 turbo 7.83. Nemotron 3.5 reports 7.91 on FLEURS English
 /// and names 15 languages as ready for transcription.
-pub(crate) const PRESETS: [Preset; 6] = [
+pub(crate) const PRESETS: &[Preset] = &[
+    #[cfg(feature = "backend-granite")]
     Preset {
         name: "Granite 5.0",
         detail: "7 languages · fast on CPU",
@@ -37,6 +38,7 @@ pub(crate) const PRESETS: [Preset; 6] = [
         model: "granite-speech-5.0-470m-turboctc",
         bars: 5,
     },
+    #[cfg(feature = "backend-parakeet")]
     Preset {
         name: "Parakeet v2",
         detail: "Most accurate · English only",
@@ -44,6 +46,7 @@ pub(crate) const PRESETS: [Preset; 6] = [
         model: "parakeet-tdt-0.6b-v2",
         bars: 5,
     },
+    #[cfg(feature = "backend-parakeet")]
     Preset {
         name: "Parakeet v3",
         detail: "25 languages, German included",
@@ -51,6 +54,7 @@ pub(crate) const PRESETS: [Preset; 6] = [
         model: "parakeet-tdt-0.6b-v3",
         bars: 4,
     },
+    #[cfg(feature = "backend-moonshine")]
     Preset {
         name: "Moonshine v2",
         detail: "Live streaming · English",
@@ -58,6 +62,7 @@ pub(crate) const PRESETS: [Preset; 6] = [
         model: "streaming-small",
         bars: 4,
     },
+    #[cfg(feature = "backend-nemotron")]
     Preset {
         name: "Nemotron 3.5",
         detail: "15 languages, Japanese included",
@@ -65,6 +70,7 @@ pub(crate) const PRESETS: [Preset; 6] = [
         model: "nemotron-3.5-asr-streaming-0.6b",
         bars: 3,
     },
+    #[cfg(feature = "backend-whisper-cpp")]
     Preset {
         name: "Whisper turbo",
         detail: "99 languages · slower than Parakeet",
@@ -348,13 +354,15 @@ impl QuickMenu {
             }
         };
         let px = |v: f32| v * sf;
-        let mut rows = vec![
-            Row::Language,
-            Row::Magic,
-            Row::Output,
-            Row::Model,
-            Row::Display,
-        ];
+        let mut rows = vec![Row::Language];
+        if crate::enhancement::COMPILED {
+            rows.push(Row::Magic);
+        }
+        rows.push(Row::Output);
+        if !PRESETS.is_empty() {
+            rows.push(Row::Model);
+        }
+        rows.push(Row::Display);
         if state.recent.is_some() {
             rows.push(Row::Recent);
         }

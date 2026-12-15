@@ -1,9 +1,10 @@
 //! Hardware GPU and memory detection shared by Setup, Settings, Magic Mode, and Doctor.
-//! Probes Vulkan compute devices once through `llama_cpp_2` so every caller sees
-//! the same hardware summary, VRAM budget, and per-backend GPU availability.
+//! Probes Vulkan devices once (via `llama_cpp_2` when `magic-mode` is compiled in,
+//! otherwise via `wgpu`) so every caller sees the same hardware summary and GPU availability.
 
 use std::sync::OnceLock;
 
+#[cfg(feature = "magic-mode")]
 use llama_cpp_2::{list_llama_ggml_backend_devices, LlamaBackendDeviceType};
 use speechcore::{BackendType, QuantizationLevel};
 
@@ -171,6 +172,11 @@ impl HardwareInfo {
 
     /// Whether Magic Mode (`llama.cpp` Vulkan) can run on a hardware GPU on this machine.
     pub fn magic_gpu_availability(&self) -> GpuAvailability {
+        if !crate::enhancement::COMPILED {
+            return GpuAvailability::Unavailable(
+                "Magic Mode is not included in this build.".into(),
+            );
+        }
         match self.best_gpu() {
             Some(gpu) => GpuAvailability::Available {
                 device_summary: gpu.short_label(),
@@ -198,7 +204,11 @@ impl HardwareInfo {
                 speech_gpu: false,
                 magic_gpu: false,
                 vram_tight: false,
-                notice: "No hardware GPU detected. Speech and Magic Mode run on the CPU.".into(),
+                notice: if crate::enhancement::COMPILED {
+                    "No hardware GPU detected. Speech and Magic Mode run on the CPU.".into()
+                } else {
+                    "No hardware GPU detected. Speech runs on the CPU.".into()
+                },
             };
         };
 
@@ -263,10 +273,17 @@ impl HardwareInfo {
                     speech_gpu,
                     magic_gpu: false,
                     vram_tight: !speech_gpu,
-                    notice: if speech_gpu {
-                        format!("Speech runs on {gpu_label}. Magic Mode runs on CPU.")
-                    } else {
-                        format!("{gpu_label} has limited memory. Speech and Magic Mode run on CPU.")
+                    notice: match (speech_gpu, crate::enhancement::COMPILED) {
+                        (true, true) => {
+                            format!("Speech runs on {gpu_label}. Magic Mode runs on CPU.")
+                        }
+                        (true, false) => format!("Speech runs on {gpu_label}."),
+                        (false, true) => format!(
+                            "{gpu_label} has limited memory. Speech and Magic Mode run on CPU."
+                        ),
+                        (false, false) => {
+                            format!("{gpu_label} has limited memory. Speech runs on CPU.")
+                        }
                     },
                 }
             }
@@ -274,7 +291,11 @@ impl HardwareInfo {
                 speech_gpu: false,
                 magic_gpu: false,
                 vram_tight: false,
-                notice: "Speech and Magic Mode run on the CPU.".into(),
+                notice: if crate::enhancement::COMPILED {
+                    "Speech and Magic Mode run on the CPU.".into()
+                } else {
+                    "Speech runs on the CPU.".into()
+                },
             },
         }
     }
@@ -441,11 +462,9 @@ fn read_system_ram_bytes() -> u64 {
     0
 }
 
-fn detect_hardware() -> HardwareInfo {
-    let cpu_threads = num_cpus::get();
-    let system_ram_bytes = read_system_ram_bytes();
+#[cfg(feature = "magic-mode")]
+fn detect_gpus(system_ram_bytes: u64) -> Vec<GpuDevice> {
     let mut gpus = Vec::new();
-
     for dev in list_llama_ggml_backend_devices() {
         let kind = match dev.device_type {
             LlamaBackendDeviceType::Gpu => GpuKind::Discrete,
@@ -485,6 +504,54 @@ fn detect_hardware() -> HardwareInfo {
             usable_memory_bytes,
         });
     }
+    gpus
+}
+
+#[cfg(not(feature = "magic-mode"))]
+fn detect_gpus(system_ram_bytes: u64) -> Vec<GpuDevice> {
+    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::VULKAN,
+        ..Default::default()
+    });
+    let mut gpus = Vec::new();
+    for adapter in instance.enumerate_adapters(wgpu::Backends::VULKAN) {
+        let info = adapter.get_info();
+        let kind = match info.device_type {
+            wgpu::DeviceType::DiscreteGpu => GpuKind::Discrete,
+            wgpu::DeviceType::IntegratedGpu => GpuKind::Integrated,
+            _ => continue,
+        };
+        let name = info.name.trim().to_string();
+        if name.is_empty() || is_software_device(&name) {
+            continue;
+        }
+        let vendor = match info.vendor {
+            0x10de => GpuVendor::Nvidia,
+            0x1002 => GpuVendor::Amd,
+            0x8086 => GpuVendor::Intel,
+            _ => detect_vendor(&name),
+        };
+        let usable_memory_bytes = match kind {
+            GpuKind::Discrete => 0,
+            GpuKind::Integrated => system_ram_bytes / 2,
+        };
+        gpus.push(GpuDevice {
+            vendor,
+            name,
+            backend: "Vulkan".to_string(),
+            kind,
+            vram_total_bytes: 0,
+            vram_free_bytes: 0,
+            usable_memory_bytes,
+        });
+    }
+    gpus
+}
+
+fn detect_hardware() -> HardwareInfo {
+    let cpu_threads = num_cpus::get();
+    let system_ram_bytes = read_system_ram_bytes();
+    let mut gpus = detect_gpus(system_ram_bytes);
 
     // Prefer discrete GPUs first, then largest usable memory budget.
     gpus.sort_by(|a, b| {

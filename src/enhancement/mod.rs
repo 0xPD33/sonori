@@ -1,14 +1,23 @@
+#[cfg(feature = "magic-mode")]
 mod llama_model;
 
+#[cfg(feature = "magic-mode")]
 pub use llama_model::{LlamaCppModel, LlamaOptions};
 
+/// Whether this binary includes the llama.cpp Magic Mode engine.
+pub const COMPILED: bool = cfg!(feature = "magic-mode");
+
 use crate::config::{AppConfig, EnhancementConfig};
+#[cfg(feature = "magic-mode")]
 use futures_util::StreamExt;
 use parking_lot::Mutex;
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(feature = "magic-mode")]
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+#[cfg(feature = "magic-mode")]
 use tokio::io::AsyncWriteExt;
 
 #[derive(Debug)]
@@ -42,6 +51,7 @@ pub struct MagicModeEnhancer {
     config: EnhancementConfig,
     protected_terms: Vec<String>,
     gpu_enabled: AtomicBool,
+    #[cfg(feature = "magic-mode")]
     threads: usize,
     enabled: Arc<AtomicBool>,
     model: Mutex<Option<Box<dyn EnhancementModel>>>,
@@ -71,6 +81,7 @@ impl MagicModeEnhancer {
             config: app.enhancement_config.clone(),
             protected_terms,
             gpu_enabled: AtomicBool::new(app.enhancement_config.gpu_enabled),
+            #[cfg(feature = "magic-mode")]
             threads: app.backend_config.threads,
             enabled,
             model: Mutex::new(None),
@@ -80,7 +91,9 @@ impl MagicModeEnhancer {
 
     /// Readiness is distinct from the user's toggle while the model loads.
     pub fn state(&self) -> &'static str {
-        if self.config.model().is_none() {
+        if !COMPILED {
+            "unavailable"
+        } else if self.config.model().is_none() {
             "not configured"
         } else if !self.enabled.load(Ordering::Acquire) {
             "off"
@@ -125,6 +138,7 @@ impl MagicModeEnhancer {
         Ok(())
     }
 
+    #[cfg(feature = "magic-mode")]
     fn load(&self) -> Result<Box<dyn EnhancementModel>, EnhancementError> {
         let model = self.config.model().ok_or_else(|| {
             EnhancementError::ModelNotAvailable(
@@ -156,6 +170,13 @@ impl MagicModeEnhancer {
             ..LlamaOptions::default()
         };
         Ok(Box::new(LlamaCppModel::from_file_with_config(&path, opts)?))
+    }
+
+    #[cfg(not(feature = "magic-mode"))]
+    fn load(&self) -> Result<Box<dyn EnhancementModel>, EnhancementError> {
+        Err(EnhancementError::ModelNotAvailable(
+            "Magic Mode is not included in this build".into(),
+        ))
     }
 
     /// Keep the caller's original until the entire rewrite passes validation.
@@ -273,17 +294,34 @@ pub trait EnhancementModel: Send + Sync {
 }
 
 /// Check if model files are available at the given path
+#[cfg(feature = "magic-mode")]
 pub fn is_model_available(model_path: impl AsRef<Path>) -> bool {
     LlamaCppModel::is_available(&model_path)
 }
 
+#[cfg(not(feature = "magic-mode"))]
+pub fn is_model_available(_model_path: impl AsRef<Path>) -> bool {
+    false
+}
+
 /// Load a model from the given path
+#[cfg(feature = "magic-mode")]
 pub fn load_model(
     model_path: impl AsRef<Path>,
 ) -> Result<Box<dyn EnhancementModel>, EnhancementError> {
     Ok(Box::new(LlamaCppModel::from_file(model_path)?))
 }
 
+#[cfg(not(feature = "magic-mode"))]
+pub fn load_model(
+    _model_path: impl AsRef<Path>,
+) -> Result<Box<dyn EnhancementModel>, EnhancementError> {
+    Err(EnhancementError::ModelNotAvailable(
+        "Magic Mode is not included in this build".into(),
+    ))
+}
+
+#[cfg(feature = "magic-mode")]
 fn enhancement_model_dir() -> Result<PathBuf, EnhancementError> {
     let model_dir = if let Ok(path) = std::env::var("SONORI_ENHANCEMENT_MODEL_DIR") {
         PathBuf::from(path)
@@ -306,6 +344,7 @@ fn enhancement_model_dir() -> Result<PathBuf, EnhancementError> {
     Ok(model_dir)
 }
 
+#[cfg(feature = "magic-mode")]
 fn download_enhancement_gguf_blocking(model: &str) -> Result<PathBuf, EnhancementError> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -314,6 +353,7 @@ fn download_enhancement_gguf_blocking(model: &str) -> Result<PathBuf, Enhancemen
     runtime.block_on(download_enhancement_gguf(model))
 }
 
+#[cfg(feature = "magic-mode")]
 async fn download_enhancement_gguf(model: &str) -> Result<PathBuf, EnhancementError> {
     // Legacy caches used just the filename. Keep explicit local filenames usable.
     let dir = enhancement_model_dir()?;

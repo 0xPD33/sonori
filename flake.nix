@@ -126,160 +126,174 @@
             OPENSSL_INCLUDE_DIR = (
               pkgs.lib.makeSearchPathOutput "dev" "include" [ pkgs.openssl.dev ]
             ) + "/openssl";
+            RUSTFLAGS = pkgs.lib.optionalString pkgs.stdenv.isLinux "-C link-arg=-fuse-ld=mold";
           };
         };
 
         packages = let
           cargoToml = builtins.fromTOML (builtins.readFile ./Cargo.toml);
 
-          sonoriPkg = pkgs.rustPlatform.buildRustPackage rec {
-            pname = "sonori";
-            version = cargoToml.package.version;
+          mkSonori = {
+            pname ? "sonori",
+            buildNoDefaultFeatures ? false,
+            buildFeatures ? [ ],
+            withWhisper ? true,
+            withMagic ? true,
+          }:
+            let
+              withCppEngines = withWhisper || withMagic;
+            in
+            pkgs.rustPlatform.buildRustPackage (rec {
+              inherit pname buildNoDefaultFeatures buildFeatures;
+              version = cargoToml.package.version;
 
-            # The VM tests in nix/ must not trigger a rebuild of Sonori.
-            src = pkgs.lib.fileset.toSource {
-              root = ./.;
-              fileset = pkgs.lib.fileset.difference ./. ./nix;
-            };
-
-            cargoLock = {
-              lockFile = ./Cargo.lock;
-              outputHashes = {
-                "dpi-0.1.2" = "sha256-7DW0eaqJ5S0ixl4aio+cAE8qnq77tT9yzbemJJOGDX0=";
-                "llama-cpp-2-0.1.162" = "sha256-6JFtBXcAgqA9/N98cZ8/ORpIhjr67a5VdR+UUdEE4ds=";
-                "speechcore-0.5.3" = "sha256-psUnASkjhWKvoVb+8JXF8hBy6YwhAGcs/m9neeEIIaQ=";
+              # The VM tests in nix/ must not trigger a rebuild of Sonori.
+              src = pkgs.lib.fileset.toSource {
+                root = ./.;
+                fileset = pkgs.lib.fileset.difference ./. ./nix;
               };
-            };
 
-            # Force vendored sentencepiece-sys to use system libsentencepiece
-            # This prevents it from building its own copy with embedded protobuf
-            postPatch = ''
-              # Find all vendored sentencepiece crates and enable the system feature
-              for manifest in $(find . -path "*/sentencepiece*/Cargo.toml" -o -path "*/sentencepiece-sys*/Cargo.toml"); do
-                echo "Patching $manifest to use system sentencepiece"
+              cargoLock = {
+                lockFile = ./Cargo.lock;
+                outputHashes = {
+                  "dpi-0.1.2" = "sha256-7DW0eaqJ5S0ixl4aio+cAE8qnq77tT9yzbemJJOGDX0=";
+                  "llama-cpp-2-0.1.162" = "sha256-6JFtBXcAgqA9/N98cZ8/ORpIhjr67a5VdR+UUdEE4ds=";
+                  "speechcore-0.5.3" = "sha256-psUnASkjhWKvoVb+8JXF8hBy6YwhAGcs/m9neeEIIaQ=";
+                };
+              };
 
-                # If there's already a sentencepiece-sys dependency, add system feature
-                if grep -q 'sentencepiece-sys.*version' "$manifest"; then
-                  sed -i 's/sentencepiece-sys = { version = "\([^"]*\)"[^}]*/sentencepiece-sys = { version = "\1", features = ["system"]/' "$manifest"
-                fi
+              nativeBuildInputs = with pkgs; [
+                pkg-config
+                makeWrapper  # For wrapping binary with library paths
+              ]
+              ++ pkgs.lib.optionals stdenv.isLinux [ mold ]
+              ++ pkgs.lib.optionals withCppEngines [
+                cmake
+                clang
+                llvmPackages.libclang.lib  # For whisper-rs-sys and llama-cpp-sys-2 bindgen
+                vulkan-headers
+                shaderc
+                git
+              ];
 
-                # If it's the sentencepiece-sys crate itself, ensure system feature exists and is default
-                if echo "$manifest" | grep -q "sentencepiece-sys"; then
-                  # Add system to default features if not already there
-                  if grep -q '^\[features\]' "$manifest"; then
-                    sed -i '/^\[features\]/a system = []' "$manifest"
-                    sed -i 's/^default = \[\(.*\)\]/default = [\1, "system"]/' "$manifest"
-                  fi
-                fi
-              done
-            '';
+              buildInputs = with pkgs; [
+                libxkbcommon
+                libxkbcommon.dev
+                wayland
+                wayland.dev
+                xorg.libX11.dev
+                xorg.libX11
+                xorg.libXcursor
+                xorg.libXi
+                xorg.libXrandr
+                libiconv
+                openssl.dev
+                alsa-lib
+                pipewire  # For ALSA-PipeWire plugin compatibility
+                portaudio
+                curl
+                wtype
+                dotool
+                vulkan-loader
+                onnxruntime
+                oniguruma # nixpkgs' cargo hook makes onig_sys (tokenizers) link the system copy
+              ]
+              ++ pkgs.lib.optionals withCppEngines [
+                vulkan-headers
+              ]
+              ++ pkgs.lib.optionals withMagic [
+                spirv-headers  # llama.cpp Vulkan backend
+              ]
+              ++ pkgs.lib.optionals withWhisper [
+                openblas
+                openblas.dev
+              ];
 
-            nativeBuildInputs = with pkgs; [
-              pkg-config
-              cmake
-              (pkgs.lib.optionals stdenv.isLinux mold)
-              clang
-              llvmPackages.libclang.lib  # For whisper-rs-sys bindgen
-              vulkan-headers
-              shaderc
-              git
-              makeWrapper  # For wrapping binary with library paths
+              # Use system ONNX Runtime for Silero VAD and ONNX STT backends
+              ORT_STRATEGY = "system";
+              ORT_LIB_LOCATION = "${pkgs.onnxruntime}/lib";
+              ORT_PREFER_DYNAMIC_LINK = "1";
+
+              RUSTFLAGS = pkgs.lib.optionalString pkgs.stdenv.isLinux "-C link-arg=-fuse-ld=mold";
+
+              # Skip tests in Nix build (CI will run them)
+              doCheck = false;
+
+              postInstall = ''
+                # Wrap binary with required library paths and Vulkan environment.
+                # The driver directory, not a fixed file list, so every installed
+                # Vulkan driver is found, also when a desktop menu starts Sonori.
+                wrapProgram $out/bin/sonori \
+                  --prefix PATH : ${pkgs.lib.makeBinPath [
+                    pkgs.wl-clipboard
+                    pkgs.wtype
+                    pkgs.dotool
+                  ]} \
+                  --prefix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath ([
+                    pkgs.libxkbcommon
+                    pkgs.wayland
+                    pkgs.xorg.libX11
+                    pkgs.xorg.libXcursor
+                    pkgs.xorg.libXi
+                    pkgs.xorg.libXrandr
+                    pkgs.vulkan-loader
+                    pkgs.onnxruntime
+                    pkgs.alsa-lib
+                    pkgs.pipewire  # For ALSA-PipeWire plugin compatibility
+                    pkgs.portaudio
+                  ] ++ pkgs.lib.optionals withWhisper [ pkgs.openblas ])} \
+                  --set ALSA_PLUGIN_DIR ${pkgs.pipewire}/lib/alsa-lib \
+                  --prefix XDG_DATA_DIRS : /run/opengl-driver/share
+
+                # Install desktop file
+                mkdir -p $out/share/applications
+                install -m 644 ${./desktop/dev.sonori.desktop} $out/share/applications/
+
+                # Install AppStream metadata
+                mkdir -p $out/share/metainfo
+                install -m 644 ${./desktop/dev.sonori.metainfo.xml} $out/share/metainfo/
+
+                # Install icons
+                mkdir -p $out/share/icons
+                cp -R ${./desktop/icons/hicolor} $out/share/icons/hicolor
+              '';
+
+              meta = with pkgs.lib; {
+                description = "Local AI-powered speech transcription for Linux";
+                homepage = "https://github.com/0xPD33/sonori";
+                license = licenses.mit;
+                maintainers = [ ];
+                platforms = [ "x86_64-linux" "aarch64-linux" ];
+                mainProgram = "sonori";
+              };
+            }
+            // pkgs.lib.optionalAttrs withCppEngines {
+              LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
+            }
+            // pkgs.lib.optionalAttrs withWhisper {
+              BLAS_INCLUDE_DIRS = "${pkgs.openblas.dev}/include";
+              OPENBLAS_PATH = "${pkgs.openblas}";
+            });
+
+          sonoriPkg = mkSonori { };
+
+          # ONNX-only build: Granite, Parakeet, Moonshine, and Nemotron without
+          # whisper.cpp or llama.cpp C++ compilation.
+          sonoriOnnxPkg = mkSonori {
+            pname = "sonori-onnx";
+            buildNoDefaultFeatures = true;
+            buildFeatures = [
+              "backend-granite"
+              "backend-parakeet"
+              "backend-moonshine"
+              "backend-nemotron"
             ];
-
-            buildInputs = with pkgs; [
-              libxkbcommon
-              libxkbcommon.dev
-              wayland
-              wayland.dev
-              xorg.libX11.dev
-              xorg.libX11
-              xorg.libXcursor
-              xorg.libXi
-              xorg.libXrandr
-              libiconv
-              openssl.dev
-              alsa-lib
-              pipewire  # For ALSA-PipeWire plugin compatibility
-              portaudio
-              curl
-              ctranslate2
-              sentencepiece  # Overridden via overlay to use system protobuf
-              abseil-cpp     # Required by sentencepiece with package provider
-              wtype
-              dotool
-              vulkan-loader
-              vulkan-headers
-              spirv-headers  # llama.cpp Vulkan backend
-              openblas
-              openblas.dev
-              onnxruntime
-              protobuf  # Ensure consistent protobuf version across all C++ libs
-              oniguruma # nixpkgs' cargo hook makes onig_sys (tokenizers) link the system copy
-            ];
-
-            # Use system ONNX Runtime for Silero VAD and ONNX STT backends
-            ORT_STRATEGY = "system";
-            ORT_LIB_LOCATION = "${pkgs.onnxruntime}/lib";
-            ORT_PREFER_DYNAMIC_LINK = "1";
-
-            LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
-            BLAS_INCLUDE_DIRS = "${pkgs.openblas.dev}/include";
-            OPENBLAS_PATH = "${pkgs.openblas}";
-
-            # Skip tests in Nix build (CI will run them)
-            doCheck = false;
-
-            postInstall = ''
-              # Wrap binary with required library paths and Vulkan environment.
-              # The driver directory, not a fixed file list, so every installed
-              # Vulkan driver is found, also when a desktop menu starts Sonori.
-              wrapProgram $out/bin/sonori \
-                --prefix PATH : ${pkgs.lib.makeBinPath [
-                  pkgs.wl-clipboard
-                  pkgs.wtype
-                  pkgs.dotool
-                ]} \
-                --prefix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath [
-                  pkgs.libxkbcommon
-                  pkgs.wayland
-                  pkgs.xorg.libX11
-                  pkgs.xorg.libXcursor
-                  pkgs.xorg.libXi
-                  pkgs.xorg.libXrandr
-                  pkgs.vulkan-loader
-                  pkgs.openblas
-                  pkgs.onnxruntime  # Uses same protobuf as sentencepiece (unified via overlay)
-                  pkgs.alsa-lib
-                  pkgs.pipewire  # For ALSA-PipeWire plugin compatibility
-                  pkgs.portaudio
-                ]} \
-                --set ALSA_PLUGIN_DIR ${pkgs.pipewire}/lib/alsa-lib \
-                --prefix XDG_DATA_DIRS : /run/opengl-driver/share
-
-              # Install desktop file
-              mkdir -p $out/share/applications
-              install -m 644 ${./desktop/dev.sonori.desktop} $out/share/applications/
-
-              # Install AppStream metadata
-              mkdir -p $out/share/metainfo
-              install -m 644 ${./desktop/dev.sonori.metainfo.xml} $out/share/metainfo/
-
-              # Install icons
-              mkdir -p $out/share/icons
-              cp -R ${./desktop/icons/hicolor} $out/share/icons/hicolor
-            '';
-
-            meta = with pkgs.lib; {
-              description = "Local AI-powered speech transcription for Linux";
-              homepage = "https://github.com/0xPD33/sonori";
-              license = licenses.mit;
-              maintainers = [ ];
-              platforms = [ "x86_64-linux" "aarch64-linux" ];
-              mainProgram = "sonori";
-            };
+            withWhisper = false;
+            withMagic = false;
           };
         in {
           sonori = sonoriPkg;
+          sonori-onnx = sonoriOnnxPkg;
           default = sonoriPkg;
         };
 
@@ -293,6 +307,10 @@
           sonori = {
             type = "app";
             program = "${self.packages.${system}.sonori}/bin/sonori";
+          };
+          sonori-onnx = {
+            type = "app";
+            program = "${self.packages.${system}.sonori-onnx}/bin/sonori";
           };
           default = {
             type = "app";

@@ -103,12 +103,18 @@ pub enum Choice {
     Precision,
 }
 
-const BACKENDS: [(BackendType, &str); 6] = [
+const BACKENDS: &[(BackendType, &str)] = &[
+    #[cfg(feature = "backend-ctranslate2")]
     (BackendType::CTranslate2, "CTranslate2"),
+    #[cfg(feature = "backend-whisper-cpp")]
     (BackendType::WhisperCpp, "Whisper.cpp"),
+    #[cfg(feature = "backend-moonshine")]
     (BackendType::Moonshine, "Moonshine"),
+    #[cfg(feature = "backend-parakeet")]
     (BackendType::Parakeet, "Parakeet"),
+    #[cfg(feature = "backend-nemotron")]
     (BackendType::Nemotron, "Nemotron"),
+    #[cfg(feature = "backend-granite")]
     (BackendType::Granite, "Granite"),
 ];
 const POSITIONS: [(WindowPosition, &str); 10] = [
@@ -288,7 +294,9 @@ impl Choice {
                 ][index]
             }
             Choice::Backend => {
-                let backend = BACKENDS[index].0;
+                let Some(&(backend, _)) = BACKENDS.get(index) else {
+                    return;
+                };
                 c.backend_config.backend = backend;
                 let list = models(backend);
                 if !list.contains(&c.general_config.model.as_str()) {
@@ -590,10 +598,14 @@ pub fn vocabulary(c: &AppConfig) -> Vec<String> {
 }
 
 pub fn backend_name(backend: BackendType) -> &'static str {
-    BACKENDS
-        .iter()
-        .find(|(b, _)| *b == backend)
-        .map_or("Unknown", |(_, name)| name)
+    match backend {
+        BackendType::CTranslate2 => "CTranslate2",
+        BackendType::WhisperCpp => "Whisper.cpp",
+        BackendType::Moonshine => "Moonshine",
+        BackendType::Parakeet => "Parakeet",
+        BackendType::Nemotron => "Nemotron",
+        BackendType::Granite => "Granite",
+    }
 }
 
 /// Quantizations allowed for the configured model and GPU state.

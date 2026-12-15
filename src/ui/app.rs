@@ -995,7 +995,7 @@ impl ApplicationHandler for WindowApp {
                 self.transcription_mode_ref.clone(),
                 &self.config.display_config,
                 &self.config.ui_config,
-                self.config.enhancement_config.enabled,
+                crate::enhancement::COMPILED && self.config.enhancement_config.enabled,
                 &backend_name,
                 &model_name,
                 self.backend_status.clone(),
