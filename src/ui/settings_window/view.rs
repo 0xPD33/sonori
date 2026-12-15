@@ -13,6 +13,7 @@ use winit::keyboard::{Key, NamedKey};
 use super::model::{
     backend_name, languages, preset_of, vocabulary, Change, Choice, Effect, Flag, Num, Section,
 };
+use super::update::{UpdateState, CURRENT_VERSION};
 use crate::config::{AppConfig, DisplayMode, OutputMode};
 use crate::ui::cursor_overlay::PRESETS;
 use crate::ui::shapes::{
@@ -69,6 +70,8 @@ enum Hit {
     AddReplacement,
     RemoveReplacement(usize),
     OpenConfig,
+    CheckUpdate,
+    OpenRelease,
     SheetCancel,
     SheetConfirm,
 }
@@ -89,6 +92,8 @@ pub enum Action {
     Save(Change),
     ToggleMagic,
     OpenConfig,
+    CheckUpdate,
+    OpenRelease,
 }
 
 struct Target {
@@ -165,6 +170,7 @@ pub struct Context<'a> {
     pub hotkey_note: String,
     pub config_path: String,
     pub history_path: String,
+    pub update: UpdateState,
     /// Microphone level 0..1 while Sonori records.
     pub level: Option<f32>,
     pub sf: f32,
@@ -371,6 +377,8 @@ impl View {
                 }
             }
             Hit::OpenConfig => return Action::OpenConfig,
+            Hit::CheckUpdate => return Action::CheckUpdate,
+            Hit::OpenRelease => return Action::OpenRelease,
             Hit::SheetCancel => self.pending = None,
             Hit::SheetConfirm => {
                 if let Some(pending) = self.pending.take() {
@@ -811,8 +819,31 @@ impl View {
         }
         lines.push(current);
         let line = px(11.0 * LABEL_LINE);
-        let mut ly = g[1] + g[3] - px(18.0) - line * lines.len() as f32;
+        let config_top = g[1] + g[3] - px(18.0) - line * lines.len() as f32;
+        let version_line = px(11.5 * LABEL_LINE);
+        let version_y = config_top - px(8.0) - version_line;
         ui.clip = Some(side);
+        if let UpdateState::Available { version, .. } = &cx.update {
+            let badge = [
+                g[0] + px(14.0),
+                version_y - px(36.0),
+                px(SIDEBAR - 28.0),
+                px(28.0),
+            ];
+            let text = format!("Update \u{00b7} v{version}");
+            button(ui, badge, &text, true, self.hover == Some(Hit::OpenRelease));
+            self.target(badge, Hit::OpenRelease);
+        }
+        ui.label_top(
+            &format!("v{CURRENT_VERSION}"),
+            g[0] + px(20.0),
+            version_y,
+            11.5,
+            true,
+            INK_2,
+            1.0,
+        );
+        let mut ly = config_top;
         for l in &lines {
             ui.label_top(l, g[0] + px(20.0), ly, 11.0, false, INK_2, 1.0);
             ly += line;
@@ -955,18 +986,28 @@ impl View {
                         Control::Select(Choice::Language),
                     ));
                 }
-                let hw = crate::hardware::probe();
-                let magic_desc = match (c.enhancement_config.gpu_enabled, hw.magic_gpu_availability())
-                {
-                    (true, crate::hardware::GpuAvailability::Available { device_summary }) => {
-                        format!(
-                            "A local language model cleans up grammar and filler words before pasting. Uses {device_summary}."
-                        )
-                    }
-                    _ => "A local language model cleans up grammar and filler words before pasting. Runs on the CPU."
-                        .to_string(),
-                };
-                v.push(row("Magic Mode", magic_desc, Control::Switch(Flag::Magic)));
+                if crate::enhancement::COMPILED {
+                    let hw = crate::hardware::probe();
+                    let magic_desc = match (
+                        c.enhancement_config.gpu_enabled,
+                        hw.magic_gpu_availability(),
+                    ) {
+                        (true, crate::hardware::GpuAvailability::Available { device_summary }) => {
+                            format!(
+                                "A local language model cleans up grammar and filler words before pasting. Uses {device_summary}."
+                            )
+                        }
+                        _ => "A local language model cleans up grammar and filler words before pasting. Runs on the CPU."
+                            .to_string(),
+                    };
+                    v.push(row("Magic Mode", magic_desc, Control::Switch(Flag::Magic)));
+                } else {
+                    v.push(row(
+                        "Magic Mode",
+                        "Not included in this build. Use a build with the magic-mode feature for local LLM cleanup.",
+                        Control::Value("Not in this build".to_string(), false),
+                    ));
+                }
                 v.push(row(
                     "Sounds",
                     "A short tone when recording starts and stops. Applies after a restart.",
@@ -981,7 +1022,9 @@ impl View {
                 }
             }
             Section::Speech => {
-                v.push(Item::Presets);
+                if !PRESETS.is_empty() {
+                    v.push(Item::Presets);
+                }
                 let hw = crate::hardware::probe();
                 let speech_device_note = match hw.speech_gpu_availability(c.backend_config.backend)
                 {
@@ -1219,38 +1262,40 @@ impl View {
                     "Adds a period when a dictation ends without one.",
                     Control::Switch(Flag::Punctuation),
                 ));
-                v.push(Item::Group("Magic Mode"));
-                v.push(row(
-                    "Magic Mode model",
-                    if c.enhancement_config.model().is_none() {
-                        "Set enhancement_config.model to a GGUF path in the config file, then restart."
-                    } else {
-                        "Allow Magic Mode after restart. Sonori loads the model when you turn Magic Mode on."
-                    },
-                    Control::Switch(Flag::MagicModel),
-                ));
-                let hw = crate::hardware::probe();
-                let magic_gpu_row = match hw.magic_gpu_availability() {
-                    crate::hardware::GpuAvailability::Available { device_summary } => {
-                        let mut desc =
-                            format!("Use {device_summary} for Magic Mode rewrites (Vulkan).");
-                        if let Some(warn) = hw.vram_warning(c) {
-                            desc.push(' ');
-                            desc.push_str(&warn);
+                if crate::enhancement::COMPILED {
+                    v.push(Item::Group("Magic Mode"));
+                    v.push(row(
+                        "Magic Mode model",
+                        if c.enhancement_config.model().is_none() {
+                            "Set enhancement_config.model to a GGUF path in the config file, then restart."
+                        } else {
+                            "Allow Magic Mode after restart. Sonori loads the model when you turn Magic Mode on."
+                        },
+                        Control::Switch(Flag::MagicModel),
+                    ));
+                    let hw = crate::hardware::probe();
+                    let magic_gpu_row = match hw.magic_gpu_availability() {
+                        crate::hardware::GpuAvailability::Available { device_summary } => {
+                            let mut desc =
+                                format!("Use {device_summary} for Magic Mode rewrites (Vulkan).");
+                            if let Some(warn) = hw.vram_warning(c) {
+                                desc.push(' ');
+                                desc.push_str(&warn);
+                            }
+                            Row {
+                                title: "Magic Mode GPU",
+                                desc,
+                                control: Control::Switch(Flag::MagicGpu),
+                            }
                         }
-                        Row {
+                        crate::hardware::GpuAvailability::Unavailable(reason) => Row {
                             title: "Magic Mode GPU",
-                            desc,
-                            control: Control::Switch(Flag::MagicGpu),
-                        }
-                    }
-                    crate::hardware::GpuAvailability::Unavailable(reason) => Row {
-                        title: "Magic Mode GPU",
-                        desc: reason,
-                        control: Control::Value("CPU only".to_string(), false),
-                    },
-                };
-                v.push(Item::Row(magic_gpu_row));
+                            desc: reason,
+                            control: Control::Value("CPU only".to_string(), false),
+                        },
+                    };
+                    v.push(Item::Row(magic_gpu_row));
+                }
                 v.push(Item::Group("Files"));
                 v.push(row(
                     "Keep a history",
@@ -1271,6 +1316,25 @@ impl View {
                     Control::Button("Open", Hit::OpenConfig),
                 ));
                 v.push(Item::Group("App"));
+                let (version_desc, version_control) = match &cx.update {
+                    UpdateState::Checking => (
+                        format!("Installed v{CURRENT_VERSION}. Checking for updates\u{2026}"),
+                        Control::Value("Checking\u{2026}".to_string(), false),
+                    ),
+                    UpdateState::UpToDate => (
+                        format!("Installed v{CURRENT_VERSION}. You have the latest release."),
+                        Control::Button("Check", Hit::CheckUpdate),
+                    ),
+                    UpdateState::Available { version, .. } => (
+                        format!("Installed v{CURRENT_VERSION}. Version {version} is available."),
+                        Control::Button("Download", Hit::OpenRelease),
+                    ),
+                    UpdateState::Failed => (
+                        format!("Installed v{CURRENT_VERSION}. Could not check for updates."),
+                        Control::Button("Check", Hit::CheckUpdate),
+                    ),
+                };
+                v.push(row("Version", version_desc, version_control));
                 v.push(row(
                     "Tray icon",
                     "Shows Sonori in the system tray. Applies after a restart.",

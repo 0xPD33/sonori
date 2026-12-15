@@ -4,6 +4,7 @@
 mod model;
 mod setup;
 pub use setup::first_run;
+mod update;
 mod view;
 
 pub(crate) use model::{fit_language, Section};
@@ -274,6 +275,7 @@ pub struct SettingsWindow {
     peak: f32,
     /// Runtime state the last frame showed: recording, Magic Mode, listening mode.
     shown: (bool, bool, u8),
+    shown_update: update::UpdateState,
 }
 
 impl SettingsWindow {
@@ -287,6 +289,9 @@ impl SettingsWindow {
     ) -> Result<Self, String> {
         let canvas = Canvas::new(window, gpu, font_system)?;
         let now = Instant::now();
+        let redraw_window = canvas.window.clone();
+        update::check(false, move || redraw_window.request_redraw());
+        let shown_update = update::current_state();
         Ok(Self {
             window: canvas.window.clone(),
             canvas,
@@ -302,6 +307,7 @@ impl SettingsWindow {
             pointer: (0.0, 0.0),
             peak: PEAK_FLOOR,
             shown: (false, false, 0),
+            shown_update,
         })
     }
 
@@ -336,7 +342,7 @@ impl SettingsWindow {
 
     /// Redraws when runtime state that the window shows changed.
     pub fn poll(&mut self) {
-        if self.runtime_state() != self.shown {
+        if self.runtime_state() != self.shown || update::current_state() != self.shown_update {
             self.window.request_redraw();
         }
     }
@@ -361,6 +367,8 @@ impl SettingsWindow {
         let now = Instant::now();
         let shown = self.runtime_state();
         self.shown = shown;
+        let update = update::current_state();
+        self.shown_update = update.clone();
         self.app_config.enhancement_config.active = shown.1;
         self.app_config.general_config.transcription_mode =
             match TranscriptionMode::from_u8(shown.2) {
@@ -376,6 +384,7 @@ impl SettingsWindow {
             hotkey_note: hotkey.describe(),
             config_path: self.config_path.clone(),
             history_path: home_relative(&self.app_config.history_config.path),
+            update,
             level,
             sf: self.window.scale_factor() as f32,
             now,
@@ -469,7 +478,9 @@ impl SettingsWindow {
             Action::Save(change) => self.save(change),
             Action::ToggleMagic => {
                 let magic = &self.app_config.enhancement_config;
-                if !magic.active && magic.model().is_none() {
+                if !crate::enhancement::COMPILED {
+                    self.view.toast("Magic Mode is not included in this build");
+                } else if !magic.active && magic.model().is_none() {
                     self.view
                         .toast("Set enhancement_config.model in config.toml and restart");
                 } else if !magic.active && !magic.enabled {
@@ -485,6 +496,17 @@ impl SettingsWindow {
                         eprintln!("Failed to open {}: {e}", path.display());
                         self.view.toast("Could not open the config file");
                     }
+                }
+            }
+            Action::CheckUpdate => {
+                let redraw_window = self.window.clone();
+                update::check(true, move || redraw_window.request_redraw());
+            }
+            Action::OpenRelease => {
+                let url = update::release_url();
+                if let Err(e) = std::process::Command::new("xdg-open").arg(&url).spawn() {
+                    eprintln!("Failed to open {url}: {e}");
+                    self.view.toast("Could not open the release page");
                 }
             }
         }
