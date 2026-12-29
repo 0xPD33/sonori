@@ -232,8 +232,10 @@ impl Gpu {
             backends: wgpu::Backends::all(),
             ..Default::default()
         });
+        // Prefer the integrated GPU on hybrid laptops so creating overlay
+        // surfaces does not wake a sleeping discrete GPU from D3cold.
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::default(),
+            power_preference: wgpu::PowerPreference::LowPower,
             compatible_surface: None,
             force_fallback_adapter: false,
         }))

@@ -292,6 +292,11 @@ impl WindowApp {
             return Ok(gpu.clone());
         }
         let gpu = super::gpu_utils::Gpu::new()?;
+        let info = gpu.adapter.get_info();
+        println!(
+            "UI GPU: {} ({:?}, {:?})",
+            info.name, info.device_type, info.backend
+        );
         self.gpu = Some(gpu.clone());
         Ok(gpu)
     }
