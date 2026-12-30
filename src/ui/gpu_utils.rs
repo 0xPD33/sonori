@@ -228,20 +228,10 @@ pub struct Gpu {
 
 impl Gpu {
     pub fn new() -> Result<Self, String> {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::all(),
-            ..Default::default()
-        });
-        // Prefer the integrated GPU on hybrid laptops so creating overlay
-        // surfaces does not wake a sleeping discrete GPU from D3cold.
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::LowPower,
-            compatible_surface: None,
-            force_fallback_adapter: false,
-        }))
-        .map_err(|e| {
-            format!("No suitable GPU adapter found ({e}). Sonori needs Vulkan drivers.")
-        })?;
+        // Try Vulkan alone first so wgpu does not initialize an OpenGL/EGL
+        // driver on a discrete GPU while Vulkan picks the integrated GPU.
+        let (instance, adapter) = Self::pick_adapter(wgpu::Backends::VULKAN)
+            .or_else(|_| Self::pick_adapter(wgpu::Backends::all()))?;
         let (device, queue) = request_device(&adapter)?;
         // A drawing bug must not end the dictation app.
         device.on_uncaptured_error(Box::new(|e| eprintln!("GPU error: {e}")));
@@ -259,5 +249,23 @@ impl Gpu {
             queue,
             lost,
         })
+    }
+
+    fn pick_adapter(backends: wgpu::Backends) -> Result<(wgpu::Instance, wgpu::Adapter), String> {
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            backends,
+            ..Default::default()
+        });
+        // Prefer the integrated GPU on hybrid laptops so creating overlay
+        // surfaces does not wake a sleeping discrete GPU from D3cold.
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::LowPower,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+        }))
+        .map_err(|e| {
+            format!("No suitable GPU adapter found ({e}). Sonori needs Vulkan drivers.")
+        })?;
+        Ok((instance, adapter))
     }
 }
