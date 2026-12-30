@@ -17,7 +17,7 @@
     <p>Features:</p>
     <ul>
       <li>Local AI Processing: All transcription happens on your device with no cloud services</li>
-      <li>Multi-Backend Support: Granite 5.0, Parakeet TDT, Moonshine v2, Nemotron 3.5 ASR, and Whisper.cpp</li>
+      <li>Multi-Backend Support: Granite 5.0, TinyASR, Parakeet TDT, Moonshine v2, Nemotron 3.5 ASR, and Whisper.cpp</li>
       <li>Dual Transcription Modes: Real-time continuous transcription or manual sessions with live preview</li>
       <li>GPU Acceleration: Vulkan acceleration for Whisper.cpp and Magic Mode rewriting</li>
       <li>Voice Activity Detection: Silero VAD v5 for speech detection and pause chunking</li>
@@ -41,6 +41,11 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.17.0" date="2026-12-30">
+      <description>
+        <p>Added Telegram TinyASR (quantized INT4 Zipformer/Zapformer, 38 language packs, tinylid auto language detection, beam search, and vocabulary biasing) via speechcore 0.5.5, improved hybrid-laptop GPU selection and wake latency, and updated first-run setup and Settings controls.</p>
+      </description>
+    </release>
     <release version="0.16.0" date="2026-12-15">
       <description>
         <p>Added installed version display and background GitHub release update check in Settings, made Magic Mode (llama.cpp) an optional Cargo feature and CTranslate2 opt-in, added the fast ONNX-only sonori-onnx Nix package, switched Linux builds to the mold linker with parallel codegen, and updated all configuration and project documentation.</p>
