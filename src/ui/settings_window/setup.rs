@@ -94,6 +94,7 @@ impl Page {
                     BackendType::Parakeet => cfg!(feature = "backend-parakeet"),
                     BackendType::WhisperCpp => cfg!(feature = "backend-whisper-cpp"),
                     BackendType::Nemotron => cfg!(feature = "backend-nemotron"),
+                    BackendType::TinyAsr => cfg!(feature = "backend-tinyasr"),
                     BackendType::CTranslate2 => false,
                 };
                 (enabled
@@ -213,6 +214,7 @@ impl Page {
             feature = "backend-granite",
             feature = "backend-parakeet",
             feature = "backend-nemotron",
+            feature = "backend-tinyasr",
             feature = "backend-whisper-cpp"
         )) {
             button(
@@ -226,10 +228,13 @@ impl Page {
         let choices = self.choices();
         let best = self.recommend();
         let compared = choices.iter().filter(|&&i| self.times[i].is_some()).count() >= 2;
+        let pitch = if choices.len() > 6 { 36. } else { 43. };
+        let row_h = pitch - 5.;
         for (row, i) in choices.into_iter().enumerate() {
             let p = &PRESETS[i];
-            let y = 148. + row as f32 * 43.;
-            let r = rect(32., y, 756., 38.);
+            let y = 148. + row as f32 * pitch;
+            let cy = y + row_h / 2.;
+            let r = rect(32., y, 756., row_h);
             let active = self.selected == i;
             ui.panel(
                 r,
@@ -244,8 +249,8 @@ impl Page {
             if active {
                 view::ring(&mut ui, r, 10., 1.5, [SLATE[0], SLATE[1], SLATE[2], 1.]);
             }
-            ui.label(p.name, px(47.), px(y + 19.), 14., true, INK, 1.);
-            ui.label(p.detail, px(207.), px(y + 19.), 13., false, INK_2, 1.);
+            ui.label(p.name, px(47.), px(cy), 14., true, INK, 1.);
+            ui.label(p.detail, px(207.), px(cy), 13., false, INK_2, 1.);
             if i == best {
                 ui.label(
                     if compared {
@@ -254,7 +259,7 @@ impl Page {
                         "Recommended"
                     },
                     px(535.),
-                    px(y + 19.),
+                    px(cy),
                     12.5,
                     true,
                     SLATE,
@@ -265,7 +270,7 @@ impl Page {
                 ui.label(
                     &format!("{} ms", time.as_millis()),
                     px(687.),
-                    px(y + 19.),
+                    px(cy),
                     12.5,
                     true,
                     INK,
@@ -551,6 +556,8 @@ async fn benchmark(
         let infer = || match &backend {
             #[cfg(feature = "backend-granite")]
             TranscriptionBackend::Granite(m) => m.transcribe(&audio, "en", common, 16000),
+            #[cfg(feature = "backend-tinyasr")]
+            TranscriptionBackend::TinyAsr(m) => m.transcribe(&audio, "en", common, 16000),
             #[cfg(feature = "backend-moonshine")]
             TranscriptionBackend::Moonshine(m) => {
                 m.transcribe(&audio, "en", common, &config.moonshine_options, 16000)

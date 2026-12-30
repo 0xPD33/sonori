@@ -974,6 +974,7 @@ impl ApplicationHandler for WindowApp {
                 speechcore::BackendType::Parakeet => "Parakeet",
                 speechcore::BackendType::Nemotron => "Nemotron",
                 speechcore::BackendType::Granite => "Granite",
+                speechcore::BackendType::TinyAsr => "TinyASR",
             }
             .to_string();
             let model_name = self.config.general_config.model.clone();

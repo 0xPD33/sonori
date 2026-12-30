@@ -14,7 +14,7 @@ transcription_mode = "manual"          # "realtime" or "manual"
 # =============================================================================
 
 [backend_config]
-backend = "whisper_cpp"                # Options: whisper_cpp, ctranslate2, moonshine, parakeet, nemotron, granite
+backend = "whisper_cpp"                # Options: whisper_cpp, ctranslate2, moonshine, parakeet, nemotron, granite, tiny_asr
 threads = 4                            # CPU threads (default: min(num_cpus, 4))
 gpu_enabled = true                     # GPU acceleration (CUDA/Metal/Vulkan)
 quantization_level = "medium"          # Precision: high, medium, low
@@ -73,7 +73,7 @@ temperature = 0.2
 suppress_blank = true
 no_context = true
 max_tokens = 0
-# initial_prompt = "Sonori, NixOS, Wayland"  # Whisper.cpp and streaming Moonshine
+# initial_prompt = "Sonori, NixOS, Wayland"  # Whisper.cpp, streaming Moonshine, and TinyASR
 
 [moonshine_options]
 enable_cache = false

@@ -57,6 +57,8 @@ fn default_backend_and_model() -> (BackendType, &'static str) {
         (BackendType::Moonshine, "streaming-small")
     } else if cfg!(feature = "backend-nemotron") {
         (BackendType::Nemotron, "nemotron-3.5-asr-streaming-0.6b")
+    } else if cfg!(feature = "backend-tinyasr") {
+        (BackendType::TinyAsr, "en-ru-uk")
     } else if cfg!(feature = "backend-ctranslate2") {
         (BackendType::CTranslate2, "small.en")
     } else {

@@ -164,9 +164,12 @@ impl HardwareInfo {
                     }
                 }
             }
-            BackendType::CTranslate2 => GpuAvailability::Unavailable(
-                "This build runs CTranslate2 on the CPU (no GPU provider compiled in).".into(),
-            ),
+            BackendType::CTranslate2 | BackendType::TinyAsr => {
+                GpuAvailability::Unavailable(format!(
+                    "This build runs {} on the CPU (no GPU provider compiled in).",
+                    backend_label(backend)
+                ))
+            }
         }
     }
 
@@ -386,6 +389,7 @@ pub fn speech_vram_estimate_bytes(
             QuantizationLevel::Medium | QuantizationLevel::Low => mb(600),
         },
         BackendType::CTranslate2 => mb(1500),
+        BackendType::TinyAsr => 0,
     }
 }
 
@@ -406,6 +410,7 @@ fn backend_label(backend: BackendType) -> &'static str {
         BackendType::Moonshine => "Moonshine",
         BackendType::Nemotron => "Nemotron",
         BackendType::CTranslate2 => "CTranslate2",
+        BackendType::TinyAsr => "TinyASR",
     }
 }
 

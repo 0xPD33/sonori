@@ -116,6 +116,8 @@ const BACKENDS: &[(BackendType, &str)] = &[
     (BackendType::Nemotron, "Nemotron"),
     #[cfg(feature = "backend-granite")]
     (BackendType::Granite, "Granite"),
+    #[cfg(feature = "backend-tinyasr")]
+    (BackendType::TinyAsr, "TinyASR"),
 ];
 const POSITIONS: [(WindowPosition, &str); 10] = [
     (WindowPosition::BottomLeft, "Bottom left"),
@@ -605,6 +607,7 @@ pub fn backend_name(backend: BackendType) -> &'static str {
         BackendType::Parakeet => "Parakeet",
         BackendType::Nemotron => "Nemotron",
         BackendType::Granite => "Granite",
+        BackendType::TinyAsr => "TinyASR",
     }
 }
 
@@ -676,6 +679,46 @@ fn models(backend: BackendType) -> &'static [&'static str] {
         BackendType::Parakeet => &["parakeet-tdt-0.6b-v3", "parakeet-tdt-0.6b-v2"],
         BackendType::Nemotron => &["nemotron-3.5-asr-streaming-0.6b"],
         BackendType::Granite => &["granite-speech-5.0-470m-turboctc"],
+        BackendType::TinyAsr => &[
+            "en-ru-uk",
+            "en-es-it-pt",
+            "fr-de",
+            "nl-sv-no-da-is-af",
+            "pl-cs-sk",
+            "bg-sr-hr-bs-sl-mk",
+            "hu-fi-et",
+            "ro-sq",
+            "lt-lv",
+            "tr-az",
+            "el",
+            "ar",
+            "he",
+            "zh",
+            "yue",
+            "ja",
+            "ko",
+            "vi",
+            "th-lo",
+            "id-ms",
+            "hi-mr-ur",
+            "gu-bn-pa-si-or-as",
+            "ta-te-kn-ml",
+            "bn",
+            "fa",
+            "en-fa",
+            "en-km",
+            "ka-hy",
+            "kk-ky",
+            "uz",
+            "tt-ba",
+            "tg",
+            "tk",
+            "be",
+            "ku",
+            "am",
+            "mn",
+            "my",
+        ],
     }
 }
 
@@ -777,6 +820,169 @@ pub fn languages(c: &AppConfig) -> &'static [(&'static str, &'static str)] {
             ("vi-VN", "Vietnamese"),
             ("mt-MT", "Maltese"),
         ],
+        BackendType::TinyAsr => tinyasr_languages(&c.general_config.model),
         _ => &[],
+    }
+}
+
+fn tinyasr_languages(model: &str) -> &'static [(&'static str, &'static str)] {
+    let simple = model.rsplit('/').next().unwrap_or(model).trim();
+    let pack = simple
+        .strip_suffix(".tzf.gz")
+        .or_else(|| simple.strip_suffix(".tzf"))
+        .unwrap_or(simple);
+    let pack = pack.strip_prefix("tinyasr-").unwrap_or(pack);
+    match pack {
+        "" | "tinyasr" | "default" | "en-ru-uk" => &[
+            ("auto", "Auto detect"),
+            ("en", "English"),
+            ("ru", "Russian"),
+            ("uk", "Ukrainian"),
+        ],
+        "en-es-it-pt" => &[
+            ("auto", "Auto detect"),
+            ("en", "English"),
+            ("es", "Spanish"),
+            ("it", "Italian"),
+            ("pt", "Portuguese"),
+        ],
+        "fr-de" => &[("auto", "Auto detect"), ("fr", "French"), ("de", "German")],
+        "nl-sv-no-da-is-af" => &[
+            ("auto", "Auto detect"),
+            ("nl", "Dutch"),
+            ("sv", "Swedish"),
+            ("no-Bokmål", "Norwegian (Bokmål)"),
+            ("no-Nynorsk", "Norwegian (Nynorsk)"),
+            ("da", "Danish"),
+            ("is", "Icelandic"),
+            ("af", "Afrikaans"),
+        ],
+        "pl-cs-sk" => &[
+            ("auto", "Auto detect"),
+            ("pl", "Polish"),
+            ("cs", "Czech"),
+            ("sk", "Slovak"),
+        ],
+        "bg-sr-hr-bs-sl-mk" => &[
+            ("auto", "Auto detect"),
+            ("bg", "Bulgarian"),
+            ("sr", "Serbian (Cyrillic)"),
+            ("sr_latn", "Serbian (Latin)"),
+            ("hr", "Croatian"),
+            ("bs", "Bosnian"),
+            ("sl", "Slovenian"),
+            ("mk", "Macedonian"),
+        ],
+        "hu-fi-et" => &[
+            ("auto", "Auto detect"),
+            ("hu", "Hungarian"),
+            ("fi", "Finnish"),
+            ("et", "Estonian"),
+        ],
+        "ro-sq" => &[
+            ("auto", "Auto detect"),
+            ("ro", "Romanian"),
+            ("sq", "Albanian"),
+        ],
+        "lt-lv" => &[
+            ("auto", "Auto detect"),
+            ("lt", "Lithuanian"),
+            ("lv", "Latvian"),
+        ],
+        "tr-az" => &[
+            ("auto", "Auto detect"),
+            ("tr", "Turkish"),
+            ("az", "Azerbaijani"),
+        ],
+        "el" => &[("el", "Greek")],
+        "ar" => &[
+            ("ar", "Arabic"),
+            ("ar-EG", "Arabic (Egypt)"),
+            ("ar-Levantine", "Arabic (Levantine)"),
+            ("ar-Gulf", "Arabic (Gulf)"),
+            ("ar-IQ", "Arabic (Iraq)"),
+            ("ar-MA", "Arabic (Morocco)"),
+            ("ar-DZ", "Arabic (Algeria)"),
+            ("ar-TN", "Arabic (Tunisia)"),
+            ("ar-LY", "Arabic (Libya)"),
+            ("ar-SD", "Arabic (Sudan)"),
+            ("ar-YE", "Arabic (Yemen)"),
+            ("ar-MR", "Arabic (Mauritania)"),
+        ],
+        "he" => &[("he", "Hebrew")],
+        "zh" => &[
+            ("zh-Hans", "Chinese (Simplified)"),
+            ("zh-Hant", "Chinese (Traditional)"),
+        ],
+        "yue" => &[("yue", "Cantonese")],
+        "ja" => &[
+            ("ja", "Japanese"),
+            ("ja-Hira", "Japanese (Hiragana)"),
+            ("ja-Kana", "Japanese (Katakana)"),
+        ],
+        "ko" => &[("ko", "Korean")],
+        "vi" => &[("vi", "Vietnamese")],
+        "th-lo" => &[("auto", "Auto detect"), ("th", "Thai"), ("lo", "Lao")],
+        "id-ms" => &[
+            ("auto", "Auto detect"),
+            ("id", "Indonesian"),
+            ("ms", "Malay"),
+        ],
+        "hi-mr-ur" => &[
+            ("auto", "Auto detect"),
+            ("hi", "Hindi"),
+            ("hi-Deva", "Hindi (Devanagari)"),
+            ("mr", "Marathi"),
+            ("mr-Deva", "Marathi (Devanagari)"),
+            ("ur", "Urdu"),
+        ],
+        "gu-bn-pa-si-or-as" => &[
+            ("auto", "Auto detect"),
+            ("gu", "Gujarati"),
+            ("bn", "Bengali"),
+            ("pa", "Punjabi"),
+            ("si", "Sinhala"),
+            ("or", "Odia"),
+            ("as", "Assamese"),
+        ],
+        "ta-te-kn-ml" => &[
+            ("auto", "Auto detect"),
+            ("ta", "Tamil"),
+            ("te", "Telugu"),
+            ("kn", "Kannada"),
+            ("ml", "Malayalam"),
+        ],
+        "bn" => &[("bn", "Bengali")],
+        "fa" => &[("fa", "Persian")],
+        "en-fa" => &[
+            ("auto", "Auto detect"),
+            ("en", "English"),
+            ("fa", "Persian"),
+        ],
+        "en-km" => &[("auto", "Auto detect"), ("en", "English"), ("km", "Khmer")],
+        "ka-hy" => &[
+            ("auto", "Auto detect"),
+            ("ka", "Georgian"),
+            ("hy", "Armenian"),
+        ],
+        "kk-ky" => &[("auto", "Auto detect"), ("kk", "Kazakh"), ("ky", "Kyrgyz")],
+        "uz" => &[
+            ("uz-Latn", "Uzbek (Latin)"),
+            ("uz-Latin-Russian", "Uzbek (Mixed)"),
+            ("uz-Cyrl", "Uzbek (Cyrillic)"),
+        ],
+        "tt-ba" => &[("auto", "Auto detect"), ("tt", "Tatar"), ("ba", "Bashkir")],
+        "tg" => &[("tg", "Tajik")],
+        "tk" => &[("tk", "Turkmen")],
+        "be" => &[("be", "Belarusian")],
+        "ku" => &[
+            ("auto", "Auto detect"),
+            ("ku-Kurmanji", "Kurdish (Kurmanji)"),
+            ("ku-Sorani", "Kurdish (Sorani)"),
+        ],
+        "am" => &[("am", "Amharic")],
+        "mn" => &[("mn", "Mongolian")],
+        "my" => &[("my", "Burmese")],
+        _ => &[("auto", "Auto detect")],
     }
 }

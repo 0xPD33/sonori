@@ -38,6 +38,14 @@ pub(crate) const PRESETS: &[Preset] = &[
         model: "granite-speech-5.0-470m-turboctc",
         bars: 5,
     },
+    #[cfg(feature = "backend-tinyasr")]
+    Preset {
+        name: "TinyASR",
+        detail: "~32 MB · fast on CPU · 38 packs",
+        backend: BackendType::TinyAsr,
+        model: "en-ru-uk",
+        bars: 4,
+    },
     #[cfg(feature = "backend-parakeet")]
     Preset {
         name: "Parakeet v2",

@@ -1123,7 +1123,9 @@ impl View {
                     },
                 ];
                 match c.backend_config.backend {
-                    speechcore::BackendType::WhisperCpp | speechcore::BackendType::CTranslate2 => {
+                    speechcore::BackendType::WhisperCpp
+                    | speechcore::BackendType::CTranslate2
+                    | speechcore::BackendType::TinyAsr => {
                         rows.push(Row {
                             title: "Beam size",
                             desc: "Higher beam size improves accuracy at the cost of speed. Applies after a restart.".to_string(),
@@ -1839,10 +1841,13 @@ impl View {
         let bg = ui.shapes.len();
         ui.shapes.push(Shape::zeroed());
         ui.shapes.push(Shape::zeroed());
-        let desc = if cx.config.backend_config.backend == speechcore::BackendType::WhisperCpp {
+        let desc = if matches!(
+            cx.config.backend_config.backend,
+            speechcore::BackendType::WhisperCpp | speechcore::BackendType::TinyAsr
+        ) {
             "Names and terms the model should expect. Applies after a restart."
         } else {
-            "Whisper.cpp and streaming Moonshine models use these terms after a restart. Replacements work with every model."
+            "Whisper.cpp, streaming Moonshine, and TinyASR models use these terms after a restart. Replacements work with every model."
         };
         let mut cy = self.card_heading(ui, "Vocabulary", desc, x, y, w) + px(10.0);
         let left = x + px(ROW_PAD.0);
@@ -2285,6 +2290,9 @@ fn live_text_fit(config: &AppConfig) -> String {
         return match config.backend_config.backend {
             BackendType::Granite => format!(
                 "Your setup: {model} on the CPU. Fast enough for live words on a modern CPU."
+            ),
+            BackendType::TinyAsr => format!(
+                "Your setup: TinyASR ({model}) on the CPU. Fast enough for live words on a modern CPU."
             ),
             BackendType::Parakeet => format!(
                 "Your setup: {model} on the CPU. Works well for live words on a modern CPU, with higher CPU load."
