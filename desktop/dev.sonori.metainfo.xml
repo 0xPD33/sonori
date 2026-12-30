@@ -41,6 +41,11 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.17.1" date="2026-12-30">
+      <description>
+        <p>Reduced dropped words in manual dictation via speechcore 0.5.6: added per-backend manual audio policies (avoiding Whisper silence cropping on Parakeet, Granite, Moonshine, Nemotron, and TinyASR), fixed Silero VAD hangover and onset EMA lag, tightened Stop preview reuse, enabled multi-segment Whisper decoding under 30 seconds, and kept "um" outside explicit English sessions.</p>
+      </description>
+    </release>
     <release version="0.17.0" date="2026-12-30">
       <description>
         <p>Added Telegram TinyASR (quantized INT4 Zipformer/Zapformer, 38 language packs, tinylid auto language detection, beam search, and vocabulary biasing) via speechcore 0.5.5, improved hybrid-laptop GPU selection and wake latency, and updated first-run setup and Settings controls.</p>
